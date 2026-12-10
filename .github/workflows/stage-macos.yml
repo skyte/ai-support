@@ -12,15 +12,68 @@ concurrency:
   group: stage-macos-v1
   cancel-in-progress: false
 
+env:
+  SOURCE_COMMIT: 0eada812beb31c4c8abce3400d3c80414fe3e506
+  DRAFT_URL: https://github.com/skyte/skyte-tools/releases/tag/untagged-c2592688c9cdd29badc0
+
 jobs:
-  macos:
+  draft:
     if: github.repository == 'skyte/skyte-tools' && github.ref == 'refs/heads/build/stage-macos-v1.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.lookup.outputs.release_id }}
+    steps:
+      - name: Resolve the exact draft release
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          source = os.environ["SOURCE_COMMIT"]
+          url = os.environ["DRAFT_URL"]
+          title = "Skyte Tools 1.0"
+
+          pages = json.loads(subprocess.check_output(
+              ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"], timeout=30,
+          ))
+          matching = [
+              release for page in pages for release in page
+              if release["html_url"] == url
+          ]
+          if len(matching) != 1:
+              raise SystemExit("The draft created by the previous run is not visible to GitHub Actions.")
+          (release,) = matching
+          if not release["draft"] or release["name"] != title:
+              raise SystemExit("The upload destination is not the expected draft.")
+          if release["tag_name"] != "v1.0" or release["target_commitish"] != source:
+              if release["assets"] or release["tag_name"] not in ("v1.0", url.rsplit("/", 1)[-1], ""):
+                  raise SystemExit("The expected draft was modified.")
+              release = json.loads(subprocess.check_output(
+                  ["gh", "api", "--method", "PATCH", f"repos/{repo}/releases/{release['id']}", "--input", "-"],
+                  input=json.dumps({"draft": True, "tag_name": "v1.0", "target_commitish": source}).encode(),
+                  timeout=30,
+              ))
+          if not release["draft"] or release["tag_name"] != "v1.0" or release["target_commitish"] != source:
+              raise SystemExit("GitHub did not save the requested draft tag and source.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as outputs:
+              print(f"release_id={release['id']}", file=outputs)
+          print(f"Verified draft: {release['html_url']}")
+          PY
+
+  macos:
+    needs: draft
     runs-on: macos-26
     timeout-minutes: 30
     permissions:
       contents: write
-    env:
-      SOURCE_COMMIT: 0eada812beb31c4c8abce3400d3c80414fe3e506
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -45,17 +98,20 @@ jobs:
       - name: Attach verified files to the v1.0 draft
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.draft.outputs.release_id }}
         run: |
           python - <<'PY'
           from hashlib import file_digest
+          from http.client import HTTPSConnection
           import json
           import os
           from pathlib import Path
           import subprocess
+          from urllib.parse import urlencode
 
           repo = os.environ["GITHUB_REPOSITORY"]
           source = os.environ["SOURCE_COMMIT"]
-          tag = "v1.0"
+          draft_path = f"repos/{repo}/releases/{int(os.environ['RELEASE_ID'])}"
           artifact = Path("dist/skyte-video-downloader-macos-arm64.zip")
           inventory = artifact.with_name(artifact.name + ".build.json")
           notices = artifact.with_name(artifact.name + ".notices.zip")
@@ -63,52 +119,49 @@ jobs:
           assert manifest["source"] == {"commit": source, "dirty": False}
           assert manifest["architecture"] == "arm64" and manifest["version"] == "1.0"
 
-          def find_release():
-              pages = json.loads(subprocess.check_output(
-                  ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"],
-                  timeout=30,
-              ))
-              return next((release for page in pages for release in page if release["tag_name"] == tag), None)
+          def draft():
+              release = json.loads(subprocess.check_output(["gh", "api", draft_path], timeout=30))
+              if not release["draft"] or release["tag_name"] != "v1.0" or release["target_commitish"] != source:
+                  raise SystemExit("The upload destination is no longer the exact v1.0 draft.")
+              return release
 
-          def require_draft(release):
-              if release is None or not release["draft"] or release["target_commitish"] != source:
-                  raise SystemExit("The exact v1.0 draft was not available.")
+          def upload(file, size):
+              headers = {
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "Skyte Tools macOS draft staging",
+                  "Content-Type": "application/octet-stream",
+                  "Content-Length": str(size),
+              }
+              connection = HTTPSConnection("uploads.github.com", timeout=180)
+              try:
+                  with file.open("rb") as stream:
+                      connection.request("POST", f"/{draft_path}/assets?" + urlencode({"name": file.name}), stream, headers)
+                  response = connection.getresponse()
+                  data = json.loads(response.read())
+                  if response.status != 201:
+                      raise SystemExit(f"GitHub could not upload {file.name}. HTTP {response.status}.")
+                  return data
+              finally:
+                  connection.close()
 
-          release = find_release()
-          if release is None:
-              subprocess.run(
-                  ["gh", "release", "create", tag, "--repo", repo, "--draft", "--target", source,
-                   "--title", "Skyte Tools 1.0",
-                   "--notes", "Skyte Video Downloader for macOS arm64. Development build with ad hoc signing."],
-                  check=True, timeout=30,
-              )
-              release = find_release()
-          require_draft(release)
-
-          def assets_by_name(release):
-              return {asset["name"]: asset for asset in release["assets"]}
-
+          release = draft()
+          existing = {asset["name"]: asset for asset in release["assets"]}
           expected = {}
-          pending = []
-          existing = assets_by_name(release)
-          for path in (artifact, inventory, notices):
-              with path.open("rb") as stream:
+          for file in (artifact, inventory, notices):
+              with file.open("rb") as stream:
                   digest = "sha256:" + file_digest(stream, "sha256").hexdigest()
-              expected[path.name] = (path.stat().st_size, digest)
-              asset = existing.get(path.name)
+              size = file.stat().st_size
+              asset = existing.get(file.name)
               if asset is None:
-                  pending.append(str(path))
-              elif (asset["size"], asset["digest"]) != expected[path.name] or asset["state"] != "uploaded":
-                  raise SystemExit(f"An existing draft asset differs from the native build: {path.name}")
-          if pending:
-              subprocess.run(["gh", "release", "upload", tag, "--repo", repo, *pending], check=True, timeout=300)
+                  asset = upload(file, size)
+              if (asset["size"], asset["digest"], asset["state"]) != (size, digest, "uploaded"):
+                  raise SystemExit(f"Draft asset did not match the native build: {file.name}")
+              expected[file.name] = digest
+              print(f"Verified draft asset {file.name}: {digest}")
 
-          release = find_release()
-          require_draft(release)
-          uploaded = assets_by_name(release)
-          for name, (size, digest) in expected.items():
-              asset = uploaded[name]
-              assert (asset["size"], asset["digest"], asset["state"]) == (size, digest, "uploaded")
-              print(f"Verified draft asset {name}: {digest}")
+          release = draft()
+          actual = {asset["name"]: asset["digest"] for asset in release["assets"]}
+          assert expected.items() <= actual.items()
           print(f"Draft release: {release['html_url']}")
           PY
