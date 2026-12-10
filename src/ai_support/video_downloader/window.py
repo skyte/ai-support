@@ -73,6 +73,8 @@ class DownloaderWindow(QWidget):
 
         self._folder = QLineEdit(str(self._default_folder()))
         self._folder.setReadOnly(True)
+        folder_label = QLabel("&Download folder")
+        folder_label.setBuddy(self._folder)
         self._browse = QPushButton("Browse…")
         folder_row = QHBoxLayout()
         folder_row.addWidget(self._folder)
@@ -85,7 +87,7 @@ class DownloaderWindow(QWidget):
         self._speed_limit.setSpecialValueText("Unlimited")
         self._speed_limit.setValue(self._settings.value("speed_limit_mb", 0.0, type=float))
         preferences = QFormLayout()
-        preferences.addRow("&Download folder", folder_row)
+        preferences.addRow(folder_label, folder_row)
         preferences.addRow("&Speed limit", self._speed_limit)
 
         layout = QVBoxLayout(self)

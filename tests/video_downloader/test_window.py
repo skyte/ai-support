@@ -84,6 +84,15 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertEqual(destination.read_bytes(), video)
             self.assertEqual(list(fixture.glob(".ai-support-*")), [])
 
+    def test_download_folder_mnemonic_focuses_the_folder(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        self.window._url.setFocus()
+        self.app.processEvents()
+        QTest.keyClick(self.window._url, Qt.Key.Key_D, Qt.KeyboardModifier.AltModifier)
+        self.assertIs(self.app.focusWidget(), self.window._folder)
+
     def test_persists_download_folder_and_speed_limit(self):
         from PySide6.QtCore import QSettings
         from ai_support.video_downloader.window import DownloaderWindow
