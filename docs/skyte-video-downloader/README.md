@@ -26,7 +26,7 @@ If a release does not provide a binary for your platform, see [Build from source
 
 Download only content you have permission to download or that applicable law allows you to copy. Respect the site's applicable terms and technical protections.
 
-The desktop accepts HTTPS sources with invalid server certificates. See the [downloader guide](../crawler-and-downloader.md) for platform requirements and download behavior.
+The desktop accepts HTTPS sources with invalid server certificates. See the [downloader guide](guide.md#discovery-and-transfers) for platform requirements and download behavior.
 
 ## Screenshot
 
@@ -43,7 +43,7 @@ python -m ai_support.video_downloader
 
 On Windows x64, run `python -m playwright install chromium` to enable browser discovery from source.
 
-[Native build instructions](../crawler-and-downloader.md) · [Development and tests](../engineering.md)
+[Native build instructions](guide.md#build-a-development-package) · [Development and tests](../engineering.md)
 
 The project code uses the [MIT License](../../LICENSE).
 

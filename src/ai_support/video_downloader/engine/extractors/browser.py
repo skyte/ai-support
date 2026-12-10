@@ -2,24 +2,18 @@
 
 from contextlib import contextmanager
 from dataclasses import dataclass
-import os
 from time import monotonic
 from urllib.parse import urlsplit, urlunsplit
 
-from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, sync_playwright
+from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout
 
 from ai_support.crawler import DestinationBlocked, MediaCandidate
-from ai_support.crawler.public_http import MAX_URL_LENGTH, remaining
+from ai_support.crawler.chromium import open_browser_context
+from ai_support.crawler.public_http import MAX_URL_LENGTH
 
-from ...network.egress import EngineUnavailable, HttpsProxy, proxy_environment
+from ...network.egress import EngineUnavailable, HttpsProxy
 
 _MAX_CANDIDATES = 25
-_BROWSER_ARGS = (
-    "--disable-background-networking",
-    "--disable-quic",
-    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-)
 _START_PLAYBACK = """
 (() => {
     const seen = new WeakSet();
@@ -47,26 +41,10 @@ class Discovery:
 @contextmanager
 def browser_context(proxy: HttpsProxy, deadline: float):
     try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                headless=True, chromium_sandbox=True, proxy=proxy.browser_settings(),
-                args=list(_BROWSER_ARGS), env=proxy_environment(os.environ),
-                timeout=max(1, int(remaining(deadline) * 1000)),
-            )
-            try:
-                context = browser.new_context(
-                    service_workers="block", accept_downloads=False, ignore_https_errors=True,
-                    proxy=proxy.browser_settings(),
-                )
-                try:
-                    context.route("**/*", _route)
-                    context.route_web_socket("**/*", lambda route: route.close())
-                    context.add_init_script(_START_PLAYBACK)
-                    yield context
-                finally:
-                    context.close()
-            finally:
-                browser.close()
+        with open_browser_context(proxy, deadline, ignore_https_errors=True) as context:
+            context.route("**/*", _route)
+            context.add_init_script(_START_PLAYBACK)
+            yield context
     except BrowserError:
         raise EngineUnavailable("Chromium could not run. Check the matching Playwright browser installation.") from None
 

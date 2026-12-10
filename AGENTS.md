@@ -1,6 +1,6 @@
 # AI Support
 
-As of 2026-12-10. The initial Python scaffold is defined by `pyproject.toml` and documented in the linked feature guide.
+As of 2026-12-10. The initial Python scaffold is defined by `pyproject.toml` and documented in the linked guides.
 
 ## Scope
 
@@ -9,7 +9,8 @@ AI Support is a repository for independent tools. The first is a local desktop t
 ## Agent references
 
 - Read [Engineering practices](docs/engineering.md) for implementation, verification, and README guidance.
-- Read [Crawler and downloader](docs/crawler-and-downloader.md) for page reading, media extraction, Qt job handling, and desktop packaging.
+- Read [Page Crawler](docs/crawler/README.md) for page reading and MCP setup.
+- Read the [Skyte Video Downloader guide](docs/skyte-video-downloader/guide.md) for media extraction, Qt job handling, and desktop packaging.
 - Use the repository copies of [create-agent-base](.agents/skills/create-agent-base/SKILL.md), [create-plan-for-review](.agents/skills/create-plan-for-review/SKILL.md), [execute-my-plan](.agents/skills/execute-my-plan/SKILL.md), [repository-code-review](.agents/skills/repository-code-review/SKILL.md), and [technical-debt](.agents/skills/technical-debt/SKILL.md) when working in this checkout.
 
 ## Feature layout

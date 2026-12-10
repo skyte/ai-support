@@ -1,22 +1,8 @@
-# Crawler and downloader
+# Skyte Video Downloader guide
 
-As of 2026-12-10. Skyte Video Downloader is installed through the `video-downloader` extra and launched with `python -m ai_support.video_downloader`. [pyproject.toml](../pyproject.toml)
+[Downloads and source installation](README.md)
 
-## Use the crawler library
-
-Install the base package with `python -m pip install -e .`. The library uses the Python standard library.
-
-```python
-from ai_support.crawler import read_page
-
-page = read_page("https://example.com/")
-print(page.title, page.text)
-print(f"Media candidates: {len(page.media)}")
-```
-
-`read_page` returns the final URL, title, normalized text, and media candidates. It inspects static HTML and recognizes direct video and HLS responses. HTML discovery reads video elements, Open Graph metadata, JSON-LD `VideoObject.contentUrl`, and `VideoObject.embedUrl` when it points to a known media extension. Candidates are untrusted and may require separate requests or capabilities. Callers can catch `CrawlError` and its subclass `DestinationBlocked`.
-
-The transport accepts public HTTP(S) URLs on default ports, checks DNS answers and redirects, and connects to a validated address. It bounds HTML to 2 MiB and follows at most five redirects. Time limits are checked around network I/O. Callers needing a hard wall-clock deadline, including during OS DNS resolution, should isolate the call in a worker process.
+## Discovery and transfers
 
 The desktop downloader streams direct MP4 and WebM responses and remuxes supported HLS to MP4 with FFmpeg through PyAV. Interrupted direct transfers resume using verified byte ranges when the server provides a strong ETag and length. When range resumption is unavailable, the downloader retries the direct transfer once. An expired selected source can be resolved once more when the resolver can identify the same video and rendition. [PyAV installation](https://pyav.basswood.io/docs/stable/overview/installation.html)
 
@@ -32,7 +18,7 @@ python -m playwright install chromium
 
 Chromium runs in an isolated context through the same job proxy. The downloader replays public MP4, WebM, or supported HLS requests through its own transport. Media that requires browser session state is unsupported. Static and yt-dlp discovery work when Chromium is absent.
 
-Video downloads use the available disk space and destination filesystem capacity. The desktop stops a download after 30 minutes without progress. The downloader accepts up to 8,192 HLS segments. It fetches pages and media through the public HTTP transport with HTTPS certificate and hostname verification disabled. The standalone crawler library defaults to verified TLS. The [HTTPS verification decision](adr/0001-desktop-https-verification.md) records the compatibility requirement and the risk of substituted page or media content. The downloader publishes only a completed staging file and needs hard-link support on the destination filesystem to prevent overwrites.
+Video downloads use the available disk space and destination filesystem capacity. The desktop stops a download after 30 minutes without progress. The downloader accepts up to 8,192 HLS segments. It fetches pages and media through the public HTTP transport with HTTPS certificate and hostname verification disabled. The [HTTPS verification decision](../adr/0001-desktop-https-verification.md) records the compatibility requirement and the risk of substituted page or media content. The downloader publishes only a completed staging file and needs hard-link support on the destination filesystem to prevent overwrites.
 
 The desktop tool remembers the default download folder and the **Limit total download speed** setting. Uncheck it to remove the shared cap during active downloads. The rate is remembered for when you turn the limit back on. The current session lists queued and completed downloads. **Max parallel downloads** accepts 1–4 and defaults to 1. Inspection can run alongside downloading. **Open folder** opens the selected completed download’s destination directory. **Clear finished** removes finished rows and retains saved files. It displays the media name and size when discoverable, suggests a filesystem-safe name, and shows progress and estimated time remaining based on bytes or HLS segments. HLS sizes derived from playlist bitrate are estimates.
 
@@ -44,20 +30,18 @@ Run `python -m unittest discover -s tests` for the local fixtures. The desktop a
 
 | Owner | Responsibility |
 | --- | --- |
-| `crawler` | Read the submitted page, extract text, identify media candidates, and own the shared public HTTP transport. |
 | `video_downloader.__main__` | Start the desktop window or dispatch a worker command. |
 | `video_downloader.desktop` | Compose the Qt window, schedule the FIFO, and supervise each worker through publication and cleanup. |
 | `video_downloader.engine` | Run worker commands, discover and refresh selected sources, and route downloads. |
 | `video_downloader.media` | Transfer, validate, and assemble local media. |
-| `video_downloader.network` | Apply downloader HTTP policy and supervise the authenticated fallback proxy using the crawler transport. |
+| `video_downloader.network` | Apply downloader HTTP policy and map errors from the shared HTTPS proxy. |
 
-Keep the initial workflow local and scoped to the submitted page and the resources needed to read it. Site-wide traversal, browser-profile import, and bypassing DRM or access controls are outside this baseline. The downloader can resolve a submitted URL directly and use crawler results when needed. The standalone build should share this workflow and include Chromium only if it offers browser-based discovery.
+Keep the workflow local and scoped to the submitted page and the resources needed to read it. Site-wide traversal, browser-profile import, and bypassing DRM or access controls are outside this baseline. The downloader can resolve a submitted URL directly and use crawler results when needed. The standalone build should share this workflow and include Chromium only if it offers browser-based discovery.
 
 ## Security boundaries
 
-- Accept public HTTP(S) destinations. Apply the same outbound policy to redirects, browser subresources, extraction requests, and media manifests and segments. Deny loopback, private, link-local, and other non-public destinations across IPv4 and IPv6. Enforce the policy at the connection or network boundary so DNS changes cannot bypass it. Disable paths whose network access cannot be constrained. [OWASP SSRF prevention](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)
-- Use isolated, non-persistent browser contexts. Enable Chromium sandboxing explicitly because Playwright defaults `chromium_sandbox` to false. Playwright routing misses requests intercepted by service workers. Enforce outbound restrictions independently of browser routing. [Playwright BrowserContext](https://playwright.dev/python/docs/api/class-browsercontext#browser-context-route) · [Playwright browser launch options](https://playwright.dev/python/docs/api/class-browsertype#browser-type-launch)
-- Treat page text, metadata, scripts, and media as untrusted input. Render extracted text and titles as plain text explicitly because `QLabel` auto-detects rich text by default. Pass page content to any future AI integration as data. [QLabel text format](https://doc.qt.io/qtforpython-6/PySide6/QtWidgets/QLabel.html#PySide6.QtWidgets.QLabel.textFormat)
+- Apply the [crawler's public destination and browser rules](../crawler/README.md#network-and-content-boundaries) to extraction requests and to media manifests and segments.
+- Treat page text, metadata, scripts, and media as untrusted input. Render extracted text and titles as plain text explicitly because `QLabel` auto-detects rich text by default. [QLabel text format](https://doc.qt.io/qtforpython-6/PySide6/QtWidgets/QLabel.html#PySide6.QtWidgets.QLabel.textFormat)
 - Use a controlled download directory or a user-selected destination. Treat remote filenames as untrusted. Prevent path traversal, symlink escapes, and accidental overwrites. Invoke tools using controlled arguments without a shell. Restrict FFmpeg post-processing to job-owned media files and disable network protocols for those invocations. A local input path alone does not constrain nested protocols. [FFmpeg protocol options](https://ffmpeg.org/ffmpeg-protocols.html#Protocol-Options)
 - Apply explicit limits to time, redirects, memory retained, disk usage, and concurrent jobs. Stream large media to disk. Keep credentials, cookies, and URL query strings out of logs. Report unsupported or blocked media directly to the user.
 
@@ -69,7 +53,7 @@ Keep the initial workflow local and scoped to the submitted page and the resourc
 
 ## Build a development package
 
-Build on the target OS with native CPython 3.12. Use the OS versions in the table for builds intended for those targets. The build host sets the Linux glibc and macOS compatibility floor. The [native packaging workflow](../.github/workflows/package.yml) runs the source suite and artifact smoke on Windows 2025 x64, macOS 15 arm64, and Ubuntu 24.04 x64. These are QA targets. Clean desktop acceptance is required for a supported download.
+Build on the target OS with native CPython 3.12. Use the OS versions in the table for builds intended for those targets. The build host sets the Linux glibc and macOS compatibility floor. The [native packaging workflow](../../.github/workflows/package.yml) runs the source suite and artifact smoke on Windows 2025 x64, macOS 15 arm64, and Ubuntu 24.04 x64. These are QA targets. Clean desktop acceptance is required for a supported download.
 
 From the checkout in a fresh virtual environment:
 
@@ -104,4 +88,4 @@ Before public distribution, review the exact shipped Python runtime, [Qt and Shi
 
 Create a draft in [GitHub Releases](https://github.com/skyte/ai-support/releases) with a version tag that points to the exact source commit recorded by the builds. Attach the native file, its `.build.json` inventory and its `.notices.zip` archive for each platform in that release. Include any additional license and corresponding source materials required for those exact bundles.
 
-Publish the release after verifying the attached checksums and completing the clean-desktop and distribution checks above for the included platforms. Users can choose their platform's file under **Assets** from the [Skyte Video Downloader README](skyte-video-downloader/README.md#downloads). [GitHub release documentation](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
+Publish the release after verifying the attached checksums and completing the clean-desktop and distribution checks above for the included platforms. Users can choose their platform's file under **Assets** from the [Skyte Video Downloader README](README.md#downloads). [GitHub release documentation](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)

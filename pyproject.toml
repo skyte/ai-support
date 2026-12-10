@@ -12,6 +12,8 @@ license = "MIT"
 license-files = ["LICENSE"]
 
 [project.optional-dependencies]
+crawler-mcp = ["anyio>=4.9,<5", "mcp>=2.3,<3", "pydantic>=2.12,<3"]
+crawler-browser = ["playwright==1.65.3"]
 video-downloader = [
     "PySide6-Essentials>=6.8,<7",
     "av>=19,<20",

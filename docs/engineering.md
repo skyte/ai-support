@@ -15,7 +15,7 @@
 GitHub Actions runs the Python suite on Windows x64 for pushes to `main` and pull requests targeting it. The job summary lists total statement and branch coverage first, followed by coverage and missed lines per file. The same runner generates `htmlcov/index.html` locally. Keep OpenSSL on `PATH` for the TLS fixtures and install Chromium on Windows x64.
 
 ```sh
-python -m pip install -e ".[video-downloader,test]"
+python -m pip install -e ".[video-downloader,crawler-mcp,crawler-browser,test]"
 python -m playwright install chromium  # Windows x64
 python -W error scripts/coverage_report.py
 ```

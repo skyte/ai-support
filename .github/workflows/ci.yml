@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install test dependencies
-        run: python -m pip install -e ".[video-downloader,test]"
+        run: python -m pip install -e ".[video-downloader,crawler-mcp,crawler-browser,test]"
       - name: Check OpenSSL
         run: openssl version
       - name: Install Chromium
