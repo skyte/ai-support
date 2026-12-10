@@ -34,7 +34,7 @@ Chromium runs in an isolated context through the same job proxy. The downloader 
 
 The downloader limits source and output to 1 GiB each and accepts up to 8,192 HLS segments. It fetches pages and media through the public HTTP transport with HTTPS certificate and hostname verification disabled. The standalone crawler library defaults to verified TLS. The downloader publishes only a completed staging file and needs hard-link support on the destination filesystem to prevent overwrites.
 
-The desktop tool remembers the default download folder and the optional aggregate speed limit. It displays the media name and size when discoverable, suggests a filesystem-safe name, and shows progress and estimated time remaining based on bytes or HLS segments. HLS sizes derived from playlist bitrate are estimates.
+The desktop tool remembers the default download folder and the optional per-download speed limit. The current session lists queued and completed downloads. **Max parallel downloads** accepts 1–4 and defaults to 1. Inspection can run alongside downloading. It displays the media name and size when discoverable, suggests a filesystem-safe name, and shows progress and estimated time remaining based on bytes or HLS segments. HLS sizes derived from playlist bitrate are estimates.
 
 The downloader recognizes the fallback player used by BDSMShip and LewdTeen from its video page and CDN playlist URL patterns. It reads the public player frame and places its direct MP4 first. The downloader fetches up to three byte ranges at a time, verifies the same strong ETag and requested offsets on every response, and retries interrupted ranges.
 
@@ -47,6 +47,8 @@ Run `python -m unittest discover -s tests` for the local fixtures. The desktop a
 | `crawler` | Read the submitted page, extract text, identify media candidates, and own the shared public HTTP transport. |
 | `video_downloader` | Offer available sources, use yt-dlp or Chromium when needed, and assemble compatible tracks locally. |
 | `ai_support.video_downloader.__main__` | Own the downloader's desktop startup and worker dispatch. The UI accepts a URL, shows results, lets the user choose a save destination, and displays progress and cancellation. |
+| `video_downloader.window` | Own the desktop composition and FIFO scheduling. |
+| `video_downloader.desktop_job` | Own each worker process, its deadline, staging, publication, and cleanup. |
 
 Keep the initial workflow local and scoped to the submitted page and the resources needed to read it. Site-wide traversal, browser-profile import, and bypassing DRM or access controls are outside this baseline. The downloader can resolve a submitted URL directly and use crawler results when needed. The standalone build should share this workflow and include Chromium only if it offers browser-based discovery.
 

@@ -96,7 +96,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             ):
                 self.window._download.click()
             self._wait_until_idle()
-            self.assertEqual(self.window._status.text(), "Video saved.")
+            self.assertEqual(self._row_status(), "Video saved.")
             self.assertEqual(destination.read_bytes(), video)
             self.assertEqual(list(fixture.glob(".ai-support-*")), [])
 
@@ -117,10 +117,12 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             with patch("ai_support.video_downloader.window.QFileDialog.getExistingDirectory", return_value=directory):
                 self.window._browse.click()
             self.window._speed_limit.setValue(2.4)
+            self.window._max_parallel.setValue(3)
             self.settings.sync()
             reopened = DownloaderWindow(QSettings(self.settings_path, QSettings.Format.IniFormat))
             self.assertEqual(Path(reopened._folder.text()), Path(directory))
             self.assertEqual(reopened._speed_limit.value(), 2.4)
+            self.assertEqual(reopened._max_parallel.value(), 3)
             reopened.close()
 
     def test_expired_selection_with_no_matching_source_never_publishes(self):
@@ -149,7 +151,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             ):
                 self.window._download.click()
             self._wait_until_idle()
-            self.assertIn("could not be matched", self.window._status.text())
+            self.assertIn("could not be matched", self._row_status())
             self.assertFalse(destination.exists())
             self.assertEqual(list(fixture.glob(".ai-support-*")), [])
 
@@ -178,15 +180,8 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             ) as dialog:
                 self.window._download.click()
                 self.assertEqual(Path(dialog.call_args.args[2]), destination)
-            saw_eta = False
-            deadline = started + 10
-            while self.window._job is not None and monotonic() < deadline:
-                self.app.processEvents()
-                if self.window._progress.value() > 0 and "left" in self.window._status.text():
-                    saw_eta = True
-                sleep(0.01)
-            self.assertTrue(saw_eta, self.window._status.text())
-            self.assertIsNone(self.window._job, self.window._status.text())
+            self._wait_for(lambda: bool(self.window._table.item(0, 4).text()), "transfer ETA")
+            self._wait_until_idle()
             self.assertGreaterEqual(monotonic() - started, len(video) / 100_000)
             self.assertEqual(destination.read_bytes(), video)
 
@@ -196,15 +191,17 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
                 return_value=(str(cancelled), ""),
             ):
                 self.window._download.click()
-            partial = Path(self.window._job.command["stage"])
+            self._wait_for(lambda: bool(self.window._active), "started download")
+            partial = Path(next(iter(self.window._active.values())).command["stage"])
             deadline = monotonic() + 5
             while not partial.exists() and monotonic() < deadline:
                 self.app.processEvents()
                 sleep(0.01)
             self.assertTrue(partial.exists())
-            self.window._cancel.click()
+            self.window._table.selectRow(1)
+            self.window._cancel_download.click()
             self._wait_until_idle()
-            self.assertEqual(self.window._status.text(), "Cancelled.")
+            self.assertEqual(self._row_status(), "Cancelled.")
             self.assertFalse(cancelled.exists())
             self.assertFalse(partial.parent.exists())
 
@@ -235,7 +232,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             ):
                 self.window._download.click()
             self._wait_until_idle()
-            self.assertEqual(self.window._status.text(), "Video saved.")
+            self.assertEqual(self._row_status(), "Video saved.")
             self.assertEqual(destination.read_bytes(), body)
 
     @unittest.skipUnless(find_spec("av") and find_spec("m3u8"), "HLS dependencies are required")
@@ -264,7 +261,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             ):
                 self.window._download.click()
             self._wait_until_idle()
-            self.assertEqual(self.window._status.text(), "Video saved.")
+            self.assertEqual(self._row_status(), "Video saved.")
             with av.open(destination) as output:
                 self.assertEqual(len(output.streams.video), 1)
                 self.assertEqual(len(output.streams.audio), 1)
@@ -278,7 +275,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             ):
                 self.window._download.click()
             self._wait_until_idle()
-            self.assertIn("already exists", self.window._status.text())
+            self.assertIn("already exists", self._row_status())
             self.assertEqual(raced_destination.read_bytes(), b"existing")
             self.assertEqual(list(fixture.glob(".ai-support-*")), [])
 
@@ -361,7 +358,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             ):
                 self.window._download.click()
             self._wait_until_idle(seconds=20)
-            self.assertEqual(self.window._status.text(), "Video saved.")
+            self.assertEqual(self._row_status(), "Video saved.")
             self.assertEqual(destination.read_bytes(), body)
             self.assertGreaterEqual(requested.count("/stream?from=js"), 6)
             self.assertEqual(list(fixture.glob(".ai-support-*")), [])
@@ -412,21 +409,132 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
         self._use_fixture_environment(fixture)
 
     def _wait_until_idle(self, seconds=10):
+        self._wait_for(
+            lambda: self.window._job is None and not self.window._pending and not self.window._active,
+            "desktop jobs to settle",
+            seconds,
+        )
+
+    def _wait_for(self, condition, message, seconds=10):
         deadline = monotonic() + seconds
-        while self.window._job is not None and monotonic() < deadline:
+        while not condition() and monotonic() < deadline:
             self.app.processEvents()
             sleep(0.01)
-        self.assertIsNone(self.window._job, self.window._status.text())
+        self.assertTrue(condition(), f"{message}: {self.window._status.text()}")
 
-    def _configure_worker(self, fixture, routes):
+    def _row_status(self, row=-1):
+        if row == -1:
+            row = self.window._table.rowCount() - 1
+        return self.window._table.item(row, 1).text()
+
+    def _inspect_page(self, url):
+        self.window._url.setText(url)
+        self.window._inspect.click()
+        self._wait_for(lambda: self.window._job is None, "inspection to settle")
+        self.assertGreater(self.window._media.count(), 0, self.window._status.text())
+
+    def _enqueue(self, destination):
+        with patch(
+            "ai_support.video_downloader.window.QFileDialog.getSaveFileName",
+            return_value=(str(destination), ""),
+        ):
+            self.window._download.click()
+
+    def test_fifo_backfill_cap_changes_and_reserved_paths(self):
+        from .test_hls import _video
+
+        body = _video("mp4")
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            routes = {}
+            for name in "abcd":
+                routes[f"/{name}"] = ("text/html", f'<video src="/{name}.mp4"></video>'.encode())
+                routes[f"/{name}.mp4"] = ("video/mp4", body)
+            self._configure_worker(folder, routes, gates=tuple(f"/{name}.mp4" for name in "abcd"))
+            destinations = [folder / f"{name}.mp4" for name in "abcd"]
+            self._inspect_page("http://page.example/a")
+            self._enqueue(destinations[0])
+            self._enqueue(destinations[0])
+            self.assertIn("already uses", self.window._status.text())
+            for name, destination in zip("bcd", destinations[1:]):
+                self._inspect_page(f"http://page.example/{name}")
+                self._enqueue(destination)
+            self._wait_for(lambda: (folder / "a.mp4.started").exists(), "first transfer")
+            self.assertEqual(len(self.window._active), 1)
+            self.assertEqual(len(list(folder.glob(".ai-support-*"))), 1)
+            self.assertEqual(self._row_status(1), "Queued")
+
+            self.window._max_parallel.setValue(2)
+            self._wait_for(lambda: (folder / "b.mp4.started").exists(), "second transfer after raising cap")
+            self.assertEqual(list(self.window._active), [0, 1])
+            self.assertEqual(len(list(folder.glob(".ai-support-*"))), 2)
+            self.window._max_parallel.setValue(1)
+            (folder / "b.mp4.release").touch()
+            self._wait_for(lambda: destinations[1].exists() and len(self.window._active) == 1, "second finishes first")
+            self.assertEqual(destinations[1].read_bytes(), body)
+            self.assertFalse((folder / "c.mp4.started").exists())
+            destinations[2].write_bytes(b"existing")
+            (folder / "a.mp4.release").touch()
+            self._wait_for(lambda: (folder / "d.mp4.started").exists(), "FIFO backfill past a destination race")
+            self.assertEqual(destinations[0].read_bytes(), body)
+            self.assertEqual(destinations[2].read_bytes(), b"existing")
+            self.assertIn("already exists", self._row_status(2))
+            self.assertFalse((folder / "c.mp4.started").exists())
+            (folder / "d.mp4.release").touch()
+            self._wait_until_idle()
+            self.assertEqual(destinations[3].read_bytes(), body)
+            self.assertEqual(self.window._table.item(3, 2).text(), "100%")
+            self.assertEqual(list(folder.glob(".ai-support-*")), [])
+
+    def test_cancel_selected_and_close_multiple_workers(self):
+        from .test_hls import _video
+
+        body = _video("mp4")
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self._configure_worker(folder, {
+                "/": ("text/html", b'<video src="/video.mp4"></video>'),
+                "/video.mp4": ("video/mp4", body),
+                "/waiting": ("text/html", b"<title>Waiting</title>"),
+            }, gates=("/video.mp4", "/waiting"))
+            self._inspect_page("http://page.example/")
+            self.window._max_parallel.setValue(2)
+            for i in range(5):
+                self._enqueue(folder / f"result-{i}.mp4")
+            self._wait_for(
+                lambda: len(self.window._active) == 2 and (folder / "video.mp4.started").exists(),
+                "parallel transfer",
+            )
+            self.window._table.selectRow(2)
+            self.window._cancel_download.click()
+            self.assertEqual(self._row_status(2), "Cancelled.")
+            self.window._table.selectRow(0)
+            self.window._cancel_download.click()
+            self._wait_for(lambda: list(self.window._active) == [1, 3], "only cancelled slot is refilled")
+            self.assertEqual(self._row_status(0), "Cancelled.")
+            self.window._url.setText("http://page.example/waiting")
+            self.window._inspect.click()
+            self._wait_for(lambda: (folder / "waiting.started").exists(), "independent inspection")
+            self.window.close()
+            self._wait_until_idle()
+            self._wait_for(lambda: not self.window.isVisible(), "deferred close")
+            self.assertEqual([self._row_status(i) for i in range(5)], ["Cancelled."] * 5)
+            self.assertEqual(list(folder.glob("result-*.mp4")), [])
+            self.assertEqual(list(folder.glob(".ai-support-*")), [])
+
+    def _configure_worker(self, fixture, routes, *, gates=()):
         (fixture / "sitecustomize.py").write_text(
             f"""
 import re
 import socket
 import ssl
+from pathlib import Path
+from time import monotonic, sleep
 from http_fixture import FixtureSocket, resolved_ipv4, response_bytes
 
 routes = {routes!r}
+gates = {gates!r}
+folder = Path({str(fixture)!r})
 
 class RoutedSocket(FixtureSocket):
     def makefile(self, mode):
@@ -435,6 +543,12 @@ class RoutedSocket(FixtureSocket):
             self.response.write(response_bytes({{}}, status="404 Not Found"))
             self.response.seek(0)
             return super().makefile(mode)
+        if path in gates and self.request.startswith(b"GET "):
+            name = Path(path).name
+            (folder / (name + ".started")).touch()
+            deadline = monotonic() + 15
+            while not (folder / (name + ".release")).exists() and monotonic() < deadline:
+                sleep(0.01)
         kind, body = routes[path]
         headers = {{"Content-Type": kind}}
         status = "200 OK"

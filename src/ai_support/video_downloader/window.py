@@ -1,6 +1,9 @@
-"""Qt Widgets frontend for one desktop download job at a time."""
+"""Qt Widgets frontend for video discovery and queued downloads."""
 
+from collections import deque
+from dataclasses import dataclass
 from math import ceil
+from os.path import normcase
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -14,8 +17,10 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QProgressBar,
     QPushButton,
+    QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -28,13 +33,37 @@ from .sources import INSPECT_SECONDS
 from .transfer import MAX_RATE, MB_BYTES
 
 
+@dataclass(frozen=True)
+class DownloadRequest:
+    row_id: int
+    source: dict
+    selected_path: Path
+    destination: Path
+    reservation: str
+    rate: int
+
+
+@dataclass
+class DownloadRow:
+    item: QTableWidgetItem
+    finished: bool = False
+
+
 class DownloaderWindow(QWidget):
     def __init__(self, settings: QSettings | None = None) -> None:
         super().__init__()
         self.setWindowTitle("Video Downloader")
-        self.resize(640, 350)
+        self.resize(740, 520)
         self._job: DesktopJob | None = None
         self._closing = False
+        self._pending: deque[DownloadRequest] = deque()
+        self._active: dict[int, DesktopJob] = {}
+        self._reservations: set[str] = set()
+        self._rows: dict[int, DownloadRow] = {}
+        self._next_row_id = 0
+        self._dispatch_timer = QTimer(self)
+        self._dispatch_timer.setSingleShot(True)
+        self._dispatch_timer.timeout.connect(self._dispatch_downloads)
         self._settings = settings if settings is not None else QSettings("AI Support", "Video Downloader")
 
         self._url = QLineEdit()
@@ -46,11 +75,15 @@ class DownloaderWindow(QWidget):
         self._media.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         media_label = QLabel("&Video source")
         media_label.setBuddy(self._media)
-        self._download = QPushButton("Save video")
-        self._cancel = QPushButton("Cancel")
-        self._progress = QProgressBar()
-        self._progress.setRange(0, 0)
-        self._progress.setAccessibleName("Job in progress")
+        self._download = QPushButton("Add to downloads")
+        self._cancel = QPushButton("Cancel search")
+        self._cancel_download = QPushButton("Cancel selected download")
+        self._table = QTableWidget(0, 5)
+        self._table.setHorizontalHeaderLabels(("File", "Status", "Progress", "Speed", "ETA"))
+        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._table.horizontalHeader().setSectionResizeMode(0, self._table.horizontalHeader().ResizeMode.Stretch)
         self._status = QLabel()
         self._status.setTextFormat(Qt.TextFormat.PlainText)
         self._status.setWordWrap(True)
@@ -72,14 +105,27 @@ class DownloaderWindow(QWidget):
         self._speed_limit.setValue(self._settings.value("speed_limit_mb", 0.0, type=float))
         preferences = QFormLayout()
         preferences.addRow(folder_label, folder_row)
-        preferences.addRow("&Speed limit", self._speed_limit)
+        preferences.addRow("&Speed limit per download", self._speed_limit)
+        self._max_parallel = QSpinBox()
+        self._max_parallel.setRange(1, 4)
+        self._max_parallel.setKeyboardTracking(False)
+        try:
+            cap = int(self._settings.value("max_parallel_downloads", "1", type=str))
+        except (TypeError, ValueError):
+            cap = 1
+        self._max_parallel.setValue(cap if 1 <= cap <= 4 else 1)
+        self._parallel_label = QLabel("&Max parallel downloads")
+        self._parallel_label.setBuddy(self._max_parallel)
+        preferences.addRow(self._parallel_label, self._max_parallel)
 
         layout = QVBoxLayout(self)
         for widget in (url_label, self._url, self._inspect, media_label, self._media):
             layout.addWidget(widget)
         layout.addLayout(preferences)
-        for widget in (self._download, self._cancel, self._progress, self._status):
+        for widget in (self._download, self._cancel, self._status):
             layout.addWidget(widget)
+        layout.addWidget(self._table, 1)
+        layout.addWidget(self._cancel_download)
 
         self._url.textChanged.connect(self._url_changed)
         self._url.returnPressed.connect(self._find_videos)
@@ -89,6 +135,9 @@ class DownloaderWindow(QWidget):
         self._browse.clicked.connect(self._choose_folder)
         self._speed_limit.valueChanged.connect(lambda value: self._settings.setValue("speed_limit_mb", value))
         self._cancel.clicked.connect(lambda: self._stop_job("Cancelled."))
+        self._cancel_download.clicked.connect(self._cancel_selected)
+        self._table.itemSelectionChanged.connect(self._update_download_actions)
+        self._max_parallel.valueChanged.connect(self._set_parallel_limit)
         self._set_busy(False)
 
     def _default_folder(self) -> Path:
@@ -114,60 +163,66 @@ class DownloaderWindow(QWidget):
         self._media.setToolTip(tooltip or "")
 
     def _set_busy(self, busy: bool) -> None:
-        self._url.setEnabled(not busy)
-        self._inspect.setEnabled(not busy and bool(self._url.text().strip()))
-        self._media.setEnabled(not busy and self._media.count() > 0)
+        composing = not busy and not self._closing
+        self._url.setEnabled(composing)
+        self._inspect.setEnabled(composing and bool(self._url.text().strip()))
+        self._media.setEnabled(composing and self._media.count() > 0)
         self._download.setEnabled(self._media.isEnabled())
-        self._browse.setEnabled(not busy)
-        self._speed_limit.setEnabled(not busy)
-        self._cancel.setEnabled(busy)
-        self._progress.setVisible(busy)
+        self._browse.setEnabled(not self._closing)
+        self._speed_limit.setEnabled(not self._closing)
+        self._max_parallel.setEnabled(not self._closing)
+        self._cancel.setEnabled(busy and not self._closing)
+        self._update_download_actions()
 
     def _find_videos(self) -> None:
         url = self._url.text().strip()
-        if self._job is not None or not url:
+        if self._closing or self._job is not None or not url:
             return
         self._media.clear()
         self._start_job({"action": "inspect", "url": url}, INSPECT_SECONDS + 5, "Looking for videos…")
 
     def _save_video(self) -> None:
         candidate = self._media.currentData()
-        if self._job is not None or candidate is None:
+        if self._closing or self._job is not None or candidate is None:
             return
         suggested_path = Path(self._folder.text()) / candidate["filename"]
         filename, _ = QFileDialog.getSaveFileName(
             self, "Save video", str(suggested_path), "Video (*.mp4 *.webm)",
             options=QFileDialog.Option.DontConfirmOverwrite,
         )
-        if not filename:
+        if not filename or self._closing:
             return
-        destination = Path(filename)
-        if destination.suffix.lower() not in {".mp4", ".webm"}:
+        selected = Path(filename).absolute()
+        if selected.suffix.lower() not in {".mp4", ".webm"}:
             self._status.setText("Choose a filename ending in .mp4 or .webm.")
             return
         try:
-            destination = destination.parent.resolve(strict=True) / destination.name
+            destination = selected.parent.resolve(strict=True) / selected.name
             if destination.exists() or destination.is_symlink():
                 self._status.setText("A file already exists at that destination.")
                 return
-        except OSError:
-            self._status.setText("Could not create a staging directory at that destination.")
+        except (OSError, RuntimeError):
+            self._status.setText("Could not access the selected destination.")
             return
-        rate_limit = round(self._speed_limit.value() * MB_BYTES)
-        command = {
-            "action": "download",
-            "source": candidate["recipe"],
-            "extension": destination.suffix.lower(),
-            "rate_limit": rate_limit,
-        }
-        self._start_job(command, download_timeout(rate_limit), "Downloading…", destination=destination)
+        reservation = normcase(str(destination))
+        if reservation in self._reservations:
+            self._status.setText("A download already uses that destination.")
+            return
+        row_id = self._next_row_id
+        self._next_row_id += 1
+        request = DownloadRequest(
+            row_id, candidate["recipe"], selected, destination, reservation,
+            round(self._speed_limit.value() * MB_BYTES),
+        )
+        self._reservations.add(reservation)
+        self._pending.append(request)
+        self._add_download_row(request)
+        self._schedule_dispatch()
 
     def _start_job(self, command: dict, seconds: int, message: str, *, destination: Path | None = None) -> None:
         job = DesktopJob(command, seconds, self, destination=destination)
         self._job = job
-        job.progress.connect(self._receive_progress)
         job.completed.connect(self._job_finished)
-        self._progress.setRange(0, 0)
         self._set_busy(True)
         self._status.setText(message)
         job.start()
@@ -177,41 +232,117 @@ class DownloaderWindow(QWidget):
             self._cancel.setEnabled(False)
             self._job.stop(message)
 
-    def _receive_progress(self, progress: dict) -> None:
+    def _set_parallel_limit(self, cap: int) -> None:
+        self._settings.setValue("max_parallel_downloads", cap)
+        self._schedule_dispatch()
+
+    def _schedule_dispatch(self) -> None:
+        if not self._closing and not self._dispatch_timer.isActive():
+            self._dispatch_timer.start(0)
+
+    def _dispatch_downloads(self) -> None:
+        while not self._closing and self._pending and len(self._active) < self._max_parallel.value():
+            request = self._pending.popleft()
+            error = self._destination_error(request)
+            if error:
+                self._finish_download(request, JobResult(error))
+                continue
+            command = {
+                "action": "download", "source": request.source,
+                "extension": request.destination.suffix.lower(), "rate_limit": request.rate,
+            }
+            job = DesktopJob(command, download_timeout(request.rate), self, destination=request.destination)
+            self._active[request.row_id] = job
+            job.progress.connect(lambda progress, row_id=request.row_id: self._show_download_progress(row_id, progress))
+            job.completed.connect(lambda result, request=request: self._finish_download(request, result))
+            self._set_row(request.row_id, "Downloading…")
+            job.start()
+
+    @staticmethod
+    def _destination_error(request: DownloadRequest) -> str:
         try:
-            self._show_progress(progress)
+            if request.selected_path.parent.resolve(strict=True) != request.destination.parent:
+                return "The selected destination folder changed."
+            if request.destination.exists() or request.destination.is_symlink():
+                return "A file already exists at that destination."
+        except (OSError, RuntimeError):
+            return "Could not access the selected destination."
+        return ""
+
+    def _add_download_row(self, request: DownloadRequest) -> None:
+        row = self._table.rowCount()
+        self._table.insertRow(row)
+        values = (request.destination.name, "Queued", "", "", "")
+        for column, value in enumerate(values):
+            self._table.setItem(row, column, QTableWidgetItem(value))
+        item = self._table.item(row, 0)
+        item.setData(Qt.ItemDataRole.UserRole, request.row_id)
+        self._rows[request.row_id] = DownloadRow(item)
+        self._update_download_actions()
+
+    def _set_row(self, row_id: int, status: str, progress: str = "", speed: str = "", eta: str = "") -> None:
+        row = self._table.row(self._rows[row_id].item)
+        for column, value in enumerate((status, progress, speed, eta), start=1):
+            self._table.item(row, column).setText(value)
+
+    def _selected_row_id(self) -> int | None:
+        selection = self._table.selectionModel().selectedRows()
+        return selection[0].data(Qt.ItemDataRole.UserRole) if selection else None
+
+    def _update_download_actions(self) -> None:
+        row_id = self._selected_row_id()
+        row = self._rows.get(row_id)
+        job = self._active.get(row_id)
+        self._cancel_download.setEnabled(
+            not self._closing and row is not None and not row.finished and (job is None or job.stopped_message is None)
+        )
+
+    def _cancel_selected(self) -> None:
+        row_id = self._selected_row_id()
+        job = self._active.get(row_id)
+        if job is not None:
+            self._set_row(row_id, "Cancelling…")
+            job.stop("Cancelled.")
+            self._update_download_actions()
+            return
+        for request in self._pending:
+            if request.row_id == row_id:
+                self._pending.remove(request)
+                self._finish_download(request, JobResult("Cancelled."))
+                break
+
+    def _show_download_progress(self, row_id: int, progress: dict) -> None:
+        if progress.get("resolving"):
+            self._set_row(row_id, "Finding the selected video again…")
+            return
+        try:
+            if progress["processing"]:
+                self._set_row(row_id, "Preparing the video…")
+                return
+            amount = _format_size(progress["received"])
+            if progress["total_bytes"]:
+                amount += f" / {_format_size(progress['total_bytes'])}"
+            fraction = progress["fraction"]
+            if fraction is not None:
+                amount = f"{min(99, int(fraction * 100))}% · {amount}"
+            speed = f"{progress['rate'] / MB_BYTES:.2f} MB/s" if progress["rate"] > 0 else ""
+            eta = ""
+            if progress["eta_seconds"] is not None:
+                minutes, seconds = divmod(ceil(progress["eta_seconds"]), 60)
+                hours, minutes = divmod(minutes, 60)
+                eta = f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
         except (KeyError, TypeError, ValueError, OverflowError):
             return
+        self._set_row(row_id, "Downloading…", amount, speed, eta)
 
-    def _show_progress(self, progress: dict) -> None:
-        if progress.get("resolving"):
-            self._progress.setRange(0, 0)
-            self._status.setText("Finding the selected video again…")
-            return
-        if progress["processing"]:
-            self._progress.setRange(0, 0)
-            self._status.setText("Preparing the video…")
-            return
-        fraction = progress["fraction"]
-        if fraction is None:
-            self._progress.setRange(0, 0)
-        else:
-            self._progress.setRange(0, 1000)
-            self._progress.setValue(min(999, int(fraction * 1000)))
-        amount = _format_size(progress["received"])
-        if progress["total_bytes"]:
-            amount += f" / {_format_size(progress['total_bytes'])}"
-        details = [amount]
-        if progress["rate"] > 0:
-            details.append(f"{progress['rate'] / MB_BYTES:.2f} MB/s")
-        if progress["eta_seconds"] is not None:
-            minutes, seconds = divmod(ceil(progress["eta_seconds"]), 60)
-            hours, minutes = divmod(minutes, 60)
-            eta = f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
-            details.append(f"About {eta} left")
-        elif fraction is None and progress["received"]:
-            details.append("Time remaining unknown")
-        self._status.setText(" · ".join(details))
+    def _finish_download(self, request: DownloadRequest, result: JobResult) -> None:
+        self._active.pop(request.row_id, None)
+        self._reservations.discard(request.reservation)
+        self._rows[request.row_id].finished = True
+        self._set_row(request.row_id, result.message, "100%" if result.published else "")
+        self._update_download_actions()
+        self._schedule_dispatch()
+        self._close_if_idle()
 
     def _job_finished(self, result: JobResult) -> None:
         job, self._job = self._job, None
@@ -225,8 +356,7 @@ class DownloaderWindow(QWidget):
             message = f"{status} {message}".strip()
         self._set_busy(False)
         self._status.setText(message)
-        if self._closing:
-            QTimer.singleShot(0, self.close)
+        self._close_if_idle()
 
     def _show_inspection(self, result: dict, job: DesktopJob) -> str:
         for index, candidate in enumerate(result["media"], start=1):
@@ -252,13 +382,27 @@ class DownloaderWindow(QWidget):
             return "Chromium discovery is unavailable because its process could not be contained."
         return "No supported video sources were found."
 
+    def _close_if_idle(self) -> None:
+        if self._closing and self._job is None and not self._active:
+            QTimer.singleShot(0, self, self.close)
+
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self._job is None:
+        if self._job is None and not self._active and not self._pending:
             event.accept()
             return
         event.ignore()
+        if self._closing:
+            return
         self._closing = True
+        self._dispatch_timer.stop()
+        self._set_busy(self._job is not None)
+        while self._pending:
+            self._finish_download(self._pending.popleft(), JobResult("Cancelled."))
+        for row_id, job in self._active.items():
+            self._set_row(row_id, "Cancelling…")
+            job.stop("Cancelled.")
         self._stop_job("Cancelled.")
+        self._close_if_idle()
 
 
 def _format_size(byte_count: int) -> str:
