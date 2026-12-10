@@ -8,8 +8,8 @@ from os.path import normcase
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QSettings, QStandardPaths, QTimer, Qt
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtCore import QSettings, QStandardPaths, QTimer, Qt, QUrl
+from PySide6.QtGui import QCloseEvent, QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -49,6 +49,7 @@ class DownloadRequest:
 class DownloadRow:
     item: QTableWidgetItem
     finished: bool = False
+    saved_parent: Path | None = None
 
 
 class DownloaderWindow(QWidget):
@@ -85,6 +86,8 @@ class DownloaderWindow(QWidget):
         self._download = QPushButton("Add to downloads")
         self._cancel = QPushButton("Cancel search")
         self._cancel_download = QPushButton("Cancel selected download")
+        self._open_folder = QPushButton("Open folder")
+        self._clear_finished = QPushButton("Clear finished")
         self._table = QTableWidget(0, 5)
         self._table.setHorizontalHeaderLabels(("File", "Status", "Progress", "Speed", "ETA"))
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -144,7 +147,11 @@ class DownloaderWindow(QWidget):
             layout.addWidget(widget)
         layout.addLayout(download_controls)
         layout.addWidget(self._table, 1)
-        layout.addWidget(self._cancel_download)
+        row_actions = QHBoxLayout()
+        for button in (self._cancel_download, self._open_folder, self._clear_finished):
+            row_actions.addWidget(button)
+        row_actions.addStretch()
+        layout.addLayout(row_actions)
 
         self._url.textChanged.connect(self._url_changed)
         self._url.returnPressed.connect(self._find_videos)
@@ -155,6 +162,8 @@ class DownloaderWindow(QWidget):
         self._speed_limit.valueChanged.connect(lambda value: self._settings.setValue("speed_limit_mb", value))
         self._cancel.clicked.connect(lambda: self._stop_job("Cancelled."))
         self._cancel_download.clicked.connect(self._cancel_selected)
+        self._open_folder.clicked.connect(self._open_selected_folder)
+        self._clear_finished.clicked.connect(self._clear_finished_rows)
         self._table.itemSelectionChanged.connect(self._update_download_actions)
         self._max_parallel.valueChanged.connect(self._set_parallel_limit)
         self._set_busy(False)
@@ -336,6 +345,30 @@ class DownloaderWindow(QWidget):
         self._cancel_download.setEnabled(
             not self._closing and row is not None and not row.finished and (job is None or job.stopped_message is None)
         )
+        self._open_folder.setEnabled(not self._closing and row is not None and row.saved_parent is not None)
+        self._clear_finished.setEnabled(not self._closing and any(row.finished for row in self._rows.values()))
+
+    def _open_selected_folder(self) -> None:
+        row = self._rows.get(self._selected_row_id())
+        if self._closing or row is None or row.saved_parent is None:
+            return
+        try:
+            if row.saved_parent.is_dir() and QDesktopServices.openUrl(QUrl.fromLocalFile(str(row.saved_parent))):
+                return
+        except OSError:
+            pass
+        self._status.setText("Could not open the saved download folder.")
+
+    def _clear_finished_rows(self) -> None:
+        if self._closing:
+            return
+        finished = [(self._table.row(row.item), row_id) for row_id, row in self._rows.items() if row.finished]
+        if any(row_id == self._selected_row_id() for _, row_id in finished):
+            self._table.clearSelection()
+        for index, row_id in sorted(finished, reverse=True):
+            del self._rows[row_id]
+            self._table.removeRow(index)
+        self._update_download_actions()
 
     def _cancel_selected(self) -> None:
         row_id = self._selected_row_id()
@@ -378,7 +411,10 @@ class DownloaderWindow(QWidget):
     def _finish_download(self, request: DownloadRequest, result: JobResult) -> None:
         self._active.pop(request.row_id, None)
         self._reservations.discard(request.reservation)
-        self._rows[request.row_id].finished = True
+        row = self._rows[request.row_id]
+        row.finished = True
+        if result.published:
+            row.saved_parent = request.destination.parent
         self._set_row(request.row_id, result.message, "100%" if result.published else "")
         self._update_download_actions()
         if self._closing:

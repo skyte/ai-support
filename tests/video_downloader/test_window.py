@@ -562,6 +562,58 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertEqual(list(folder.glob("result-*.mp4")), [])
             self.assertEqual(list(folder.glob(".ai-support-*")), [])
 
+    def test_finished_actions_follow_row_identity_after_removal(self):
+        from .test_hls import _video
+
+        body = _video("mp4")
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            saved = folder / "space # and %"
+            saved.mkdir()
+            self._configure_worker(folder, {
+                "/": ("text/html", b'<video src="/video.mp4"></video>'),
+                "/video.mp4": ("video/mp4", body),
+            })
+            self._inspect_page("http://page.example/")
+            output = saved / "completed.mp4"
+            self._enqueue(output)
+            self._wait_until_idle()
+            self.window._folder.setText(directory)
+            self.window._table.selectRow(0)
+            self.assertTrue(self.window._open_folder.isEnabled())
+            with patch("ai_support.video_downloader.window.QDesktopServices.openUrl", return_value=True) as launch:
+                self.window._open_folder.click()
+                self.assertEqual(Path(launch.call_args.args[0].toLocalFile()), saved)
+            with patch("ai_support.video_downloader.window.QDesktopServices.openUrl", return_value=False):
+                self.window._open_folder.click()
+            self.assertEqual(self.window._status.text(), "Could not open the saved download folder.")
+
+            self._configure_worker(folder, {
+                "/": ("text/html", b'<video src="/video.mp4"></video>'),
+                "/video.mp4": ("video/mp4", body),
+            }, gates=("/video.mp4",))
+            self._enqueue(folder / "cancelled.mp4")
+            self.window._table.selectRow(1)
+            self.window._cancel_download.click()
+            pending = folder / "next.mp4"
+            self._enqueue(folder / "running.mp4")
+            self._enqueue(pending)
+            self._wait_for(lambda: (folder / "video.mp4.started").exists(), "running download")
+            self.assertFalse(self.window._open_folder.isEnabled())
+            self.window._table.selectRow(2)
+            self.window._clear_finished.click()
+            self.assertEqual(self.window._table.rowCount(), 2)
+            self.assertEqual(self.window._table.item(0, 0).text(), "running.mp4")
+            self.assertEqual(self.window._table.item(1, 0).text(), "next.mp4")
+            self.assertEqual(self.window._selected_row_id(), 2)
+            self.assertFalse(self.window._clear_finished.isEnabled())
+            self.window._cancel_download.click()
+            (folder / "video.mp4.release").touch()
+            self._wait_until_idle()
+            self.assertIn("Cancelled", self._row_status(0))
+            self.assertEqual(output.read_bytes(), body)
+            self.assertEqual(pending.read_bytes(), body)
+
     def _configure_worker(self, fixture, routes, *, gates=()):
         (fixture / "sitecustomize.py").write_text(
             f"""
