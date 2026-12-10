@@ -77,7 +77,8 @@ class DesktopJob(QObject):
             for name in ("TMP", "TEMP"):
                 environment.insert(name, self.directory.name)
         self.process.setProcessEnvironment(environment)
-        self.process.start(sys.executable, ["-m", "ai_support.video_downloader", "--worker"])
+        module = [] if getattr(sys, "frozen", False) else ["-m", "ai_support.video_downloader"]
+        self.process.start(sys.executable, [*module, "--worker"])
 
     def _can_contain_browser(self) -> bool:
         return WINDOWS_BROWSER and self.directory is not None and (

@@ -50,6 +50,22 @@ class WindowTests(unittest.TestCase):
         self.window.show()
         self.addCleanup(self.window.close)
 
+    def test_desktop_starts_worker_in_source_and_frozen_modes(self):
+        from ai_support.video_downloader.desktop.desktop_job import DesktopJob
+
+        job = DesktopJob({"action": "inspect"}, INSPECT_SECONDS, self.window)
+        for frozen, arguments in (
+            (False, ["-m", "ai_support.video_downloader", "--worker"]),
+            (True, ["--worker"]),
+        ):
+            with (
+                self.subTest(frozen=frozen),
+                patch.object(sys, "frozen", frozen, create=True),
+                patch.object(job.process, "start") as start,
+            ):
+                job._start_process()
+                start.assert_called_once_with(sys.executable, arguments)
+
     def test_module_entry_point_opens_the_downloader(self):
         smoke = """
 import runpy

@@ -55,3 +55,14 @@ assert not loaded, loaded
             )
             self.assertEqual(json.loads(result.stdout), {"error": "The desktop job could not be started."})
             self.assertFalse(stage.exists())
+
+
+    def test_worker_rejects_loopback_through_the_packaging_launcher(self):
+        launcher = Path(__file__).resolve().parents[2] / "packaging" / "video_downloader_launcher.py"
+        result = subprocess.run(
+            [sys.executable, str(launcher), "--worker"],
+            input=b'{"action": "inspect", "url": "http://127.0.0.1/"}\n',
+            capture_output=True, timeout=10, check=True,
+        )
+        self.assertEqual(json.loads(result.stdout), {"error": "The destination resolves to a non-public address."})
+        self.assertEqual(result.stderr, b"")
