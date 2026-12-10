@@ -1,0 +1,46 @@
+# Skyte Video Downloader
+
+Find and save videos from public web pages.
+
+[Features](#features) · [Downloads](#downloads) · [Screenshot](#screenshot) · [Build from source](#build-from-source)
+
+## Features
+
+- Save MP4, WebM, and supported on-demand HLS streams.
+- Run up to four queued downloads in parallel with a shared speed limit.
+- Find sources through static discovery and yt-dlp. Windows x64 also offers Chromium-based discovery.
+
+## Downloads
+
+[Download from GitHub Releases](https://github.com/skyte/ai-support/releases)
+
+Open a published release and choose the file for your platform under **Assets**.
+
+| Platform | File |
+| --- | --- |
+| Windows x64 | `skyte-video-downloader-windows-x64.exe` |
+| macOS 15 arm64 | `skyte-video-downloader-macos-arm64.zip` |
+| Ubuntu 24.04 x64 | `skyte-video-downloader-linux-x64.tar.gz` |
+
+If a release does not provide a binary for your platform, see [Build from source](#build-from-source).
+
+The desktop accepts HTTPS sources with invalid server certificates. See the [downloader guide](../crawler-and-downloader.md) for platform requirements and download behavior.
+
+## Screenshot
+
+![Skyte Video Downloader showing an MP4 source and a completed download](../images/video-downloader.png)
+
+## Build from source
+
+Use Python 3.12 or newer in a desktop environment.
+
+```sh
+python -m pip install ".[video-downloader]"
+python -m ai_support.video_downloader
+```
+
+On Windows x64, run `python -m playwright install chromium` to enable browser discovery from source.
+
+[Native build instructions](../crawler-and-downloader.md) · [Development and tests](../engineering.md)
+
+The project code uses the [MIT License](../../LICENSE).

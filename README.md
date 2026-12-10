@@ -1,42 +1,12 @@
-# Skyte Video Downloader
+# AI Support
 
-Find and save videos from public web pages.
+Independent desktop tools and reusable libraries.
 
-[Features](#features) · [Downloads](#downloads) · [Screenshot](#screenshot) · [Build from source](#build-from-source)
+## Tools
 
-## Features
-
-- Save MP4, WebM, and supported on-demand HLS streams.
-- Run up to four queued downloads in parallel with a shared speed limit.
-- Find sources through static discovery and yt-dlp. Windows x64 also offers Chromium-based discovery.
-
-## Downloads
-
-| Target | Development artifact |
+| Tool | Purpose |
 | --- | --- |
-| Windows x64 | `skyte-video-downloader-windows-x64.exe` |
-| macOS 15 arm64 | `skyte-video-downloader-macos-arm64.zip` |
-| Ubuntu 24.04 x64 | `skyte-video-downloader-linux-x64.tar.gz` |
+| [Skyte Video Downloader](docs/skyte-video-downloader/README.md) | Desktop app for finding and saving videos from public web pages. |
+| [Crawler library](docs/crawler-and-downloader.md#use-the-crawler-library) | Python library for reading public pages, extracting text, and identifying media sources. |
 
-[Native packaging runs](https://github.com/skyte/ai-support/actions/workflows/package.yml) list artifacts when internal QA uploads are enabled. Downloads require access to the private repository. The macOS ZIP contains an ad hoc signed development app.
-
-The desktop accepts HTTPS sources with invalid server certificates. See the [downloader guide](docs/crawler-and-downloader.md) for platform requirements and download behavior.
-
-## Screenshot
-
-![Skyte Video Downloader showing an MP4 source and a completed download](docs/images/video-downloader.png)
-
-## Build from source
-
-Use Python 3.12 or newer in a desktop environment.
-
-```sh
-python -m pip install ".[video-downloader]"
-python -m ai_support.video_downloader
-```
-
-On Windows x64, run `python -m playwright install chromium` to enable browser discovery from source.
-
-[Crawler library and native build instructions](docs/crawler-and-downloader.md) · [Development and tests](docs/engineering.md)
-
-The project code uses the [MIT License](LICENSE).
+[Development and tests](docs/engineering.md) · [MIT License](LICENSE)
