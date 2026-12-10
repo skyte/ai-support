@@ -13,7 +13,9 @@ if not (find_spec("yt_dlp") and find_spec("av") and find_spec("m3u8")):
 from ai_support.crawler import DestinationBlocked
 from ai_support.video_downloader import DownloadError
 from ai_support.video_downloader.network.egress import EngineUnavailable, HttpsProxy
-from ai_support.video_downloader.sources import Source, inspect_sources, save_source
+from ai_support.video_downloader.engine.discovery import inspect_sources
+from ai_support.video_downloader.engine.save import save_source
+from ai_support.video_downloader.engine.source import Source
 from ai_support.video_downloader.media.transfer import Transfer
 from yt_dlp.extractor.common import InfoExtractor
 
@@ -34,7 +36,7 @@ class FixtureIE(InfoExtractor):
 
 class ExtractorTests(unittest.TestCase):
     def setUp(self):
-        from ai_support.video_downloader.ytdlp_source import _ProtectedDL
+        from ai_support.video_downloader.engine.extractors.yt_dlp import _ProtectedDL
 
         def extractors(engine):
             engine.add_info_extractor(FixtureIE())
@@ -60,8 +62,8 @@ class ExtractorTests(unittest.TestCase):
         self.assertEqual(self.stage.read_bytes(), self.video)
 
     def test_generic_engine_extracts_one_html5_embed(self):
-        from ai_support.video_downloader.sources import _extract_with_proxy
-        from ai_support.video_downloader.ytdlp_source import _ProtectedDL, YoutubeDL
+        from ai_support.video_downloader.engine.discovery import _extract_with_proxy
+        from ai_support.video_downloader.engine.extractors.yt_dlp import _ProtectedDL, YoutubeDL
 
         self.routes["/watch"] = (200, {"Content-Type": "text/html"}, b'<video src="/clip.mp4"></video>')
         with (

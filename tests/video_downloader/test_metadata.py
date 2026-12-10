@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from ai_support.crawler import MediaCandidate
-from ai_support.video_downloader.metadata import describe_media
+from ai_support.video_downloader.engine.metadata import describe_media
 
 from http_fixture import FixtureSocket, resolved_ipv4, response_bytes
 

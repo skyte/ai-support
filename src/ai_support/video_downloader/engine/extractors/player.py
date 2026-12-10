@@ -8,8 +8,8 @@ from urllib.parse import urlsplit, urlunsplit
 from ai_support.crawler import CrawlError, MediaCandidate, Page
 from ai_support.crawler.public_http import read_chunks
 
-from .media.formats import is_player_media
-from .network.http import open_download_url
+from ...media.formats import is_player_media
+from ...network.http import open_download_url
 
 _PAGE_PATH = re.compile(r"/videos/[^/]+/[^/]+/?")
 _PLAYLIST_PATH = re.compile(r"/ts/[a-fA-F0-9]+/ts\.m3u8")

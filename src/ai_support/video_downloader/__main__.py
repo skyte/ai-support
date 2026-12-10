@@ -5,7 +5,7 @@ import sys
 
 def main() -> int:
     if sys.argv[1:] == ["--worker"]:
-        from .worker import run_worker
+        from .engine.worker import run_worker
 
         return run_worker()
     try:

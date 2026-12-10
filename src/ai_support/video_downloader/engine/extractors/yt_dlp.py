@@ -22,13 +22,13 @@ from yt_dlp.utils import YoutubeDLError
 
 from ai_support.crawler.public_http import DestinationBlocked, HttpStatusError, remaining
 
-from . import DownloadError
-from .job_policy import MAX_VIDEO_BYTES
-from .network.egress import HttpsProxy
-from .media.hls import MAX_PLAYLIST_BYTES, MAX_SEGMENTS, validate_media_playlist
-from .metadata import _safe_stem
-from .media.mux import stage_tracks
-from .media.transfer import Transfer
+from ... import DownloadError
+from ...job_policy import MAX_VIDEO_BYTES
+from ...network.egress import HttpsProxy
+from ...media.hls import MAX_PLAYLIST_BYTES, MAX_SEGMENTS, validate_media_playlist
+from ..metadata import safe_filename_stem
+from ...media.mux import stage_tracks
+from ...media.transfer import Transfer
 
 INSPECT_NETWORK_BYTES = 32 * 1024 * 1024
 _PROTOCOLS = {"https": HttpFD, "m3u8_native": HlsFD, "http_dash_segments": DashSegmentsFD}
@@ -280,7 +280,7 @@ def _renditions(info: dict) -> list[Rendition]:
         for value in (extractor, video_id)
     ):
         return []
-    title = _safe_stem(info.get("title") if isinstance(info.get("title"), str) else None) or "Video"
+    title = safe_filename_stem(info.get("title") if isinstance(info.get("title"), str) else None) or "Video"
     formats = [
         item for fmt in islice(info.get("formats") or [info], 250)
         if (item := _format(fmt, info)) is not None

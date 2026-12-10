@@ -7,10 +7,12 @@ from time import monotonic
 
 from ai_support.crawler import CrawlError
 
-from . import DownloadError
-from .job_policy import INSPECT_SECONDS, download_timeout
-from .sources import Source, inspect_sources, save_source, validate_url
-from .media.transfer import Transfer
+from .. import DownloadError
+from ..job_policy import INSPECT_SECONDS, download_timeout
+from .discovery import inspect_sources
+from .save import save_source
+from .source import Source, validate_url
+from ..media.transfer import Transfer
 
 _MAX_COMMAND_BYTES = 64 * 1024
 
@@ -43,7 +45,7 @@ def run_worker() -> int:
                 deadline=deadline, browser=browser,
             )
             if source.strategy != "yt-dlp":
-                from .media.mux import validate_stage
+                from ..media.mux import validate_stage
 
                 transfer.processing()
                 validate_stage(stage, source.extension, deadline)

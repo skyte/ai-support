@@ -11,7 +11,7 @@ from ai_support.crawler import CrawlError, MediaCandidate, Page
 from ai_support.crawler.public_http import ByteRange, open_public_url, read_chunks
 from ai_support.video_downloader import DownloadError
 from ai_support.video_downloader.media.download import download_to_stage
-from ai_support.video_downloader.player_frame import find_player_source
+from ai_support.video_downloader.engine.extractors.player import find_player_source
 
 from http_fixture import FixtureSocket, resolved_ipv4, response_bytes
 

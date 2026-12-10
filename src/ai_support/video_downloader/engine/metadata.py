@@ -10,9 +10,9 @@ from urllib.parse import unquote, urlsplit
 from ai_support.crawler import CrawlError, DestinationBlocked, MediaCandidate
 from ai_support.crawler.public_http import ByteRange, HttpStatusError, content_length
 
-from . import DownloadError
-from .network.http import media_opener
-from .media.formats import is_player_media, suggested_extension
+from .. import DownloadError
+from ..network.http import media_opener
+from ..media.formats import is_player_media, suggested_extension
 
 _MEDIA_SUFFIXES = {".mp4", ".webm", ".m3u8", ".vid", ".mov", ".m4v"}
 _GENERIC_NAMES = {"video", "index", "master", "playlist", "stream", "media", "download", "file", "play", "ts", "hls"}
@@ -39,7 +39,7 @@ def _describe(candidate: MediaCandidate, extension: str, page_title: str, deadli
     open_url = media_opener(candidate.url, referer)
     try:
         if candidate.is_hls:
-            from .media.hls import estimate_size
+            from ..media.hls import estimate_size
 
             size = estimate_size(candidate.url, deadline, open_url)
             estimated = size is not None
@@ -48,11 +48,11 @@ def _describe(candidate: MediaCandidate, extension: str, page_title: str, deadli
     except (CrawlError, DownloadError, OSError, ArithmeticError, ValueError) as failure:
         error = failure
 
-    url_name = _safe_stem(unquote(PurePosixPath(urlsplit(candidate.url).path).name))
+    url_name = safe_filename_stem(unquote(PurePosixPath(urlsplit(candidate.url).path).name))
     if url_name.lower() in _GENERIC_NAMES or re.fullmatch(r"[a-fA-F0-9_-]+", url_name):
         url_name = ""
     filename = PurePosixPath(header_name.replace("\\", "/")).name if header_name else ""
-    name = _safe_stem(filename) or _safe_stem(candidate.title) or url_name or _safe_stem(page_title) or "Video"
+    name = safe_filename_stem(filename) or safe_filename_stem(candidate.title) or url_name or safe_filename_stem(page_title) or "Video"
     return {
         "url": candidate.url,
         "extension": extension,
@@ -92,7 +92,7 @@ def _probe_file(url: str, deadline: float, extension: str, open_url) -> tuple[in
         return None, name
 
 
-def _safe_stem(value: str | None) -> str:
+def safe_filename_stem(value: str | None) -> str:
     if not value:
         return ""
     normalized = unicodedata.normalize("NFC", value)

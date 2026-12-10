@@ -8,7 +8,9 @@ from unittest.mock import patch
 from ai_support.crawler import DestinationBlocked, MediaCandidate, Page
 from ai_support.crawler.public_http import HttpStatusError
 from ai_support.video_downloader import DownloadError
-from ai_support.video_downloader.sources import Source, inspect_sources, save_source
+from ai_support.video_downloader.engine.discovery import inspect_sources
+from ai_support.video_downloader.engine.save import save_source
+from ai_support.video_downloader.engine.source import Source
 from ai_support.video_downloader.media.transfer import Transfer
 
 
@@ -28,7 +30,8 @@ class SourceTests(unittest.TestCase):
         self.transfer = Transfer(report=self.progress.append)
         self.source = Source(PAGE, OLD, "player", "mp4")
         for name in ("download_to_stage", "read_page", "find_player_source"):
-            patcher = patch(f"ai_support.video_downloader.sources.{name}")
+            module = "save" if name == "download_to_stage" else "discovery"
+            patcher = patch(f"ai_support.video_downloader.engine.{module}.{name}")
             self.addCleanup(patcher.stop)
             setattr(self, name, patcher.start())
         self.read_page.return_value = Page(PAGE, "Clip", "", ())
@@ -85,13 +88,26 @@ class SourceTests(unittest.TestCase):
     def test_worker_recipe_is_bounded_and_round_trips(self):
         long_url = "https://player.example/" + "😀" * 5200
         self.read_page.return_value = Page(PAGE, "x" * 10000, "", (MediaCandidate(long_url, "video/mp4"),))
-        with patch("ai_support.video_downloader.metadata._probe_file", return_value=(None, None)):
+        with patch("ai_support.video_downloader.engine.metadata._probe_file", return_value=(None, None)):
             rows = inspect_sources(PAGE, self.deadline)["media"]
         self.assertEqual(len(rows), 1)
         self.assertEqual(Source.from_command(rows[0]["recipe"]).url, NEW)
         self.assertLess(len(json.dumps(rows, ensure_ascii=False).encode("utf-8")), 64 * 1024)
         with self.assertRaises(DestinationBlocked):
             Source.from_command(dict(rows[0]["recipe"], url=long_url))
+
+    def test_browser_recipe_keeps_the_exact_wire_shape(self):
+        payload = {
+            "page_url": "https://page.example/",
+            "url": "https://media.example/video.mp4?token=fixture",
+            "strategy": "browser",
+            "rendition": "mp4",
+            "identity": [],
+            "referer": "https://page.example/",
+        }
+        source = Source.from_command(payload)
+        self.assertEqual(source.to_command(), payload)
+        self.assertEqual(json.loads(json.dumps(source.to_command())), payload)
 
     def _save(self):
         save_source(self.source, self.stage, ".mp4", deadline=self.deadline, transfer=self.transfer)

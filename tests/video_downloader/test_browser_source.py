@@ -16,7 +16,7 @@ if not WINDOWS_BROWSER or not find_spec("playwright"):
 
 from playwright.sync_api import Error as BrowserError
 
-from ai_support.video_downloader.browser_source import browser_context, inspect
+from ai_support.video_downloader.engine.extractors.browser import browser_context, inspect
 from .test_hls import _video
 
 URL = "https://video.fixture/"

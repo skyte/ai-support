@@ -1,5 +1,9 @@
 """Limits shared by the downloader desktop and worker."""
 
+from platform import machine
+import sys
+
+WINDOWS_BROWSER = sys.platform == "win32" and machine().lower() in {"amd64", "x86_64"}
 INSPECT_SECONDS = 85
 DOWNLOAD_SECONDS = 30 * 60
 MAX_VIDEO_BYTES = 1024 * 1024 * 1024
