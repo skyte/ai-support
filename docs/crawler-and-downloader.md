@@ -1,14 +1,40 @@
 # Crawler and downloader
 
-As of 2026-12-10. Design baseline is the pre-implementation repository. References cover Qt for Python 6 and the upstream Playwright Python, yt-dlp, FFmpeg, and PyInstaller documentation. The observed PyInstaller documentation is for 6.22.3. These references establish behavior to verify against the eventual dependency pins.
+As of 2026-12-10. Baseline is `ai-support` 0.1.0. The video downloader is installed through the `video-downloader` extra and launched with `python -m ai_support.video_downloader`. [pyproject.toml](../pyproject.toml)
+
+## Use the crawler library
+
+Install the base package with `python -m pip install -e .`. The library uses the Python standard library.
+
+```python
+from ai_support.crawler import read_page
+
+page = read_page("https://example.com/")
+print(page.title, page.text)
+print(f"Media candidates: {len(page.media)}")
+```
+
+`read_page` returns the final URL, title, normalized text, and media candidates. It inspects static HTML and recognizes direct video and HLS responses. HTML discovery reads video elements, Open Graph metadata, JSON-LD `VideoObject.contentUrl`, and `VideoObject.embedUrl` when it points to a known media extension. Candidates are untrusted and may require separate requests or capabilities. Callers can catch `CrawlError` and its subclass `DestinationBlocked`.
+
+The transport accepts public HTTP(S) URLs on default ports, checks DNS answers and redirects, and connects to a validated address. It bounds HTML to 2 MiB and follows at most five redirects. Time limits are checked around network I/O. Callers needing a hard wall-clock deadline, including during OS DNS resolution, should isolate the call in a worker process.
+
+The desktop downloader streams direct MP4 and WebM responses and remuxes supported HLS to MP4 with FFmpeg through PyAV. Interrupted direct transfers resume using verified byte ranges when the server provides a strong ETag and length. When range resumption is unavailable, the downloader retries the direct transfer once. [PyAV installation](https://pyav.basswood.io/docs/stable/overview/installation.html)
+
+For HLS, the downloader tries self-contained variants in bandwidth order and retries interrupted segments separately. It supports finite, unencrypted playlists with MPEG-TS or single-initialization fragmented MP4 segments. Separate renditions, HLS byte-range playlists, discontinuities, live streams, JavaScript players, and authentication are outside this workflow.
+
+The downloader limits source and output to 1 GiB each and accepts up to 8,192 HLS segments. It fetches playlists and segments through the public HTTP transport and requires valid TLS for HTTPS resources. It publishes only a completed staging file and needs hard-link support on the destination filesystem to prevent overwrites.
+
+For BDSMShip video pages, the downloader reads the site's public fallback player frame and places its direct MP4 first. The CDN serves these MP4 files as `application/octet-stream` with `.vid` paths. The downloader fetches up to three byte ranges at a time, verifies the same strong ETag and requested offsets on every response, and retries interrupted ranges. Those requests use certifi's Mozilla CA bundle with certificate and hostname verification.
+
+Run the local fixture tests with `python -m unittest discover -s tests`. Install the `video-downloader` extra to include the desktop and HLS checks.
 
 ## Ownership and workflow
 
 | Owner | Responsibility |
 | --- | --- |
-| `crawler` | Read the submitted page, extract readable content, and identify media candidates. Use Playwright when browser rendering or media observation is needed. |
-| `video_downloader` | Resolve a page or media candidate with yt-dlp, offer available choices, and save the user's selection. Use FFmpeg for local post-processing where needed. |
-| Desktop entry point | Wire the features together. The UI accepts a URL, shows results, lets the user choose a save destination, and displays progress and cancellation. |
+| `crawler` | Read the submitted page, extract text, identify media candidates, and own the shared public HTTP transport. Playwright is the planned rendering adapter. |
+| `video_downloader` | Offer available sources, download direct files or HLS segments, and remux HLS locally. yt-dlp is the planned adapter for site-specific extraction. |
+| `ai_support.video_downloader.__main__` | Own the downloader's desktop startup and worker dispatch. The UI accepts a URL, shows results, lets the user choose a save destination, and displays progress and cancellation. |
 
 Keep the initial workflow local and scoped to the submitted page and the resources needed to read it. Site-wide traversal, browser-profile import, and bypassing DRM or access controls are outside this baseline. The downloader can resolve a submitted URL directly and use crawler results when needed. The standalone build should share this workflow and include Chromium only if it offers browser-based discovery.
 
@@ -29,9 +55,9 @@ Keep the initial workflow local and scoped to the submitted page and the resourc
 ## Packaging traps
 
 - Build PyInstaller artifacts on their target operating systems. Define the supported OS versions, architectures, and Linux distributions, then test each combination on clean installations. Bundle the exact browser revision required by Playwright when using Chromium. A packaged Python runtime does not provide Chromium or its platform dependencies automatically. [PyInstaller manual](https://pyinstaller.org/en/stable/) · [Playwright browser dependencies](https://playwright.dev/python/docs/browsers) · [Playwright packaging](https://playwright.dev/python/docs/library#pyinstaller)
-- yt-dlp has a Python API and can also run as a subprocess. For subprocess integration, use its documented structured output and progress options. FFmpeg and ffprobe are external executables. Check extractor-specific runtime requirements before claiming site support. Verify license and notice obligations for the exact Qt modules, FFmpeg build, and other binaries shipped. [yt-dlp documentation](https://github.com/yt-dlp/yt-dlp#dependencies) · [Embedding yt-dlp](https://github.com/yt-dlp/yt-dlp#embedding-yt-dlp) · [Qt licensing](https://doc.qt.io/qt-6/licensing.html) · [FFmpeg licensing](https://ffmpeg.org/legal.html)
+- yt-dlp has a Python API and can also run as a subprocess. For subprocess integration, use its documented structured output and progress options. yt-dlp uses external FFmpeg and ffprobe executables when required. Check extractor-specific runtime requirements before claiming site support. Verify license and notice obligations for the exact Qt modules, FFmpeg build, and other binaries shipped. [yt-dlp documentation](https://github.com/yt-dlp/yt-dlp#dependencies) · [Embedding yt-dlp](https://github.com/yt-dlp/yt-dlp#embedding-yt-dlp) · [Qt licensing](https://doc.qt.io/qt-6/licensing.html) · [FFmpeg licensing](https://ffmpeg.org/legal.html)
 - Plan for Developer ID signing and notarization for a directly distributed macOS release. Verify the actual packaged app, including embedded helpers, on clean target systems. [Apple distribution documentation](https://developer.apple.com/macos/distribution)
 
 ## Unverified and known gaps
 
-Exact dependency pins, the connection-level enforcement mechanism, target OS versions and architectures, packaging and signing, and site coverage have yet to be selected or tested. Before implementation or dependency upgrades, use the linked upstream release notes and API docs to confirm support and behavior. Validate security and cleanup through the packaged entry point before claiming a supported release.
+The browser and extractor adapters still need verified connection-level enforcement before integration. Exact dependency pins, target OS versions and architectures, packaging and signing, and site coverage remain open. Before dependency upgrades, use upstream release notes and API docs to confirm support and behavior. Validate security and cleanup through the packaged entry point before claiming a supported release.

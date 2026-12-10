@@ -1,6 +1,6 @@
 # AI Support
 
-As of 2026-12-10. Baseline is the initial workspace before the first commit. This guidance defines the intended structure. There is no application code, dependency lock, or build configuration yet.
+As of 2026-12-10. The initial Python scaffold is defined by `pyproject.toml` and documented in the linked feature guide.
 
 ## Scope
 
@@ -14,7 +14,7 @@ AI Support is a repository for independent tools. The first is a local desktop t
 ## Feature layout
 
 - Put each feature under `src/ai_support/<feature>/`. Start with `crawler/` for page reading and media discovery and `video_downloader/` for video extraction, format selection, and download. Keep a feature's UI, use cases, and external integrations alongside it. Mirror feature names under `tests/`.
-- Keep the desktop entry point small. It wires features together and owns application-level navigation and shutdown. Features expose small typed entry points. Keep Qt widgets and vendor-specific objects out of those contracts so a standalone UI or CLI can reuse the logic.
+- Give each runnable tool its own module entry point and optional dependencies. Keep `ai_support` a shared namespace. A tool entry point wires its features together and owns its lifecycle. Expose small typed feature contracts that a separate UI or CLI can reuse.
 - Start with flat modules within each feature. Extract shared code when a second caller demonstrates the need or when a cross-feature security rule needs one owner. Avoid global UI, service, and utility buckets, empty layers, and framework abstractions without a current use.
 
 ## Implementation invariants
