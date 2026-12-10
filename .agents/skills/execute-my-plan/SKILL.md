@@ -13,7 +13,7 @@ Before editing any file or starting Step 1:
 
 1. **Locate and read the full plan:**
    - If the user named a plan file or path, read it completely.
-   - Otherwise, search the workspace for candidate plan files (e.g., `*-plan.md`, `plan.md`, `docs/*plan*.md`). If multiple candidates exist or none are found, ask the user which plan to execute through the available user-input tool instead of guessing.
+   - Otherwise, first look for plan files in `.agents/.tmp/plans/` under the repository root, including Git-ignored files. If that directory has no candidates, search the rest of the workspace for plan files (e.g., `*-plan.md`, `plan.md`, `docs/*plan*.md`), including legacy plans in `.agents/.tmp/`. If multiple candidates exist or none are found, ask the user which plan to execute through the available user-input tool instead of guessing.
 2. **Extract the execution structure:**
    - List all ordered phases/steps, their dependencies, target repositories/modules, estimated effort/size or duration (if present in the plan), verification commands, acceptance criteria, and any post-completion rules (such as deleting the plan file when finished).
    - Assign a concrete step count (`Total`) and record all steps in a tracked checklist (using the session checklist when available) so progress and remaining counts stay exact.

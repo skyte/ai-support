@@ -60,7 +60,7 @@ Fold localized fixes directly into the plan steps. If the red-team pass uncovers
 
 ## 5\. Plan Output Format (`execute-my-plan`\-Compatible)
 
-By default, save the finished plan as Markdown at `.agents/.tmp/<topic>-plan.md` under the repository root. Create the directory if needed and choose an unused filename. Keep it out of commits and give the user its exact path for `execute-my-plan`. Honor an explicit request for another location or a chat-only plan.
+By default, save the finished plan as Markdown at `.agents/.tmp/plans/<topic>-plan.md` under the repository root. Create the directory if needed and choose an unused filename. Keep it out of commits and give the user its exact path for `execute-my-plan`. Honor an explicit request for another location or a chat-only plan.
 
 Structure the final plan so `execute-my-plan` can execute it step by step with zero ambiguity:
 
