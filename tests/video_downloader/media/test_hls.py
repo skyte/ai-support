@@ -1,4 +1,3 @@
-import io
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,39 +9,16 @@ from ai_support.video_downloader import DownloadError
 from ai_support.video_downloader.media.download import download_to_stage
 
 from http_fixture import FixtureSocket, resolved_ipv4, response_bytes
+from ..media_fixture import make_video
 
 _PLAYLIST_TYPE = "application/vnd.apple.mpegurl"
 _HOST = "http://fixture.example"
 
 
-def _video(format_name, options=None):
-    import av
-
-    data = io.BytesIO()
-    with av.open(data, mode="w", format=format_name, options=options) as output:
-        stream = output.add_stream("h264", rate=25, options={"preset": "ultrafast", "tune": "zerolatency"})
-        stream.width = stream.height = 32
-        stream.pix_fmt = "yuv420p"
-        audio = output.add_stream("aac", rate=48000)
-        audio.layout = "mono"
-        for _ in range(3):
-            frame = av.VideoFrame(32, 32, "yuv420p")
-            for plane in frame.planes:
-                plane.update(bytes([128]) * plane.buffer_size)
-            samples = av.AudioFrame(format="fltp", layout="mono", samples=1024)
-            samples.sample_rate = 48000
-            samples.planes[0].update(bytes(samples.planes[0].buffer_size))
-            output.mux(stream.encode(frame))
-            output.mux(audio.encode(samples))
-        output.mux(stream.encode())
-        output.mux(audio.encode())
-    return data.getvalue()
-
-
 @unittest.skipUnless(find_spec("av") and find_spec("m3u8"), "video-downloader extra is required")
 class HlsTests(unittest.TestCase):
     def test_discovers_structured_playlist_and_remuxes_master_variant(self):
-        stream = _video("mpegts")
+        stream = make_video("mpegts")
         split_at = (len(stream) // 2 // 188) * 188
         routes = [
             ("text/html", b'<script type="application/ld+json">'
@@ -70,7 +46,7 @@ class HlsTests(unittest.TestCase):
         self.assertTrue(all(transport.closed for transport in sockets))
 
     def test_remuxes_fragmented_mp4_with_initialization_section(self):
-        fragmented = _video("mp4", {"movflags": "empty_moov+frag_keyframe+default_base_moof"})
+        fragmented = make_video("mp4", {"movflags": "empty_moov+frag_keyframe+default_base_moof"})
         fragment_start = fragmented.index(b"moof") - 4
         routes = [
             (_PLAYLIST_TYPE, b'#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MAP:URI="init.mp4"'
@@ -84,7 +60,7 @@ class HlsTests(unittest.TestCase):
             self._assert_mp4(stage)
 
     def test_tries_the_next_variant_and_retries_an_interrupted_segment(self):
-        stream = _video("mpegts")
+        stream = make_video("mpegts")
         sockets = self._sockets([
             (_PLAYLIST_TYPE, b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400\nhigh.m3u8"
                              b"\n#EXT-X-STREAM-INF:BANDWIDTH=200\nlow.m3u8\n"),

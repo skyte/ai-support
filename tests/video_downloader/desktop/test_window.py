@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 from ai_support.video_downloader.job_policy import INSPECT_SECONDS, WINDOWS_BROWSER
 
+from ..media_fixture import make_video
+
 
 @unittest.skipUnless(find_spec("PySide6"), "video-downloader extra is required")
 class WindowTests(unittest.TestCase):
@@ -93,9 +95,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_find_and_save_video_through_desktop_worker(self):
-        from .test_hls import _video
-
-        video = _video("mp4")
+        video = make_video("mp4")
         with TemporaryDirectory() as directory:
             fixture = Path(directory)
             self._configure_worker(fixture, {
@@ -149,9 +149,8 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
     def test_duplicate_source_titles_keep_distinct_recipes_and_literal_details(self):
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
-        from .test_hls import _video
 
-        first = _video("mp4")
+        first = make_video("mp4")
         second = first + b"\x00\x00\x00\x08free"
         with TemporaryDirectory() as directory:
             folder = Path(directory)
@@ -249,9 +248,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertEqual(list(fixture.glob(".ai-support-*")), [])
 
     def test_suggests_filename_and_reports_progress_with_a_speed_limit(self):
-        from .test_hls import _video
-
-        video = _video("mp4") + (160_000).to_bytes(4, "big") + b"free" + b"x" * 159_992
+        video = make_video("mp4") + (160_000).to_bytes(4, "big") + b"free" + b"x" * 159_992
         with TemporaryDirectory() as directory:
             folder = Path(directory)
             self._configure_worker(folder, {
@@ -300,9 +297,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertFalse(partial.parent.exists())
 
     def test_prefers_fallback_mp4_for_the_site(self):
-        from .test_hls import _video
-
-        body = _video("mp4")
+        body = make_video("mp4")
         token = base64.b64encode(b"https://cdn1.lewdteen.com/vid/deadbeef.vid").decode()[::-1]
         with TemporaryDirectory() as directory:
             fixture = Path(directory)
@@ -332,7 +327,6 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
     @unittest.skipUnless(find_spec("av") and find_spec("m3u8"), "HLS dependencies are required")
     def test_find_and_save_hls_through_desktop_worker(self):
         import av
-        from .test_hls import _video
 
         with TemporaryDirectory() as directory:
             fixture = Path(directory)
@@ -341,7 +335,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
                       b'{"@type":"VideoObject", "embedUrl":"http://media.example/video.m3u8"}</script>'),
                 "/video.m3u8": ("application/vnd.apple.mpegurl",
                                 b"#EXTM3U\n#EXTINF:0.1,\npart.ts\n#EXT-X-ENDLIST\n"),
-                "/part.ts": ("video/mp2t", _video("mpegts")),
+                "/part.ts": ("video/mp2t", make_video("mpegts")),
             })
             self.window._url.setText("http://page.example/")
             self.window._inspect.click()
@@ -445,9 +439,7 @@ print('{"downloaded": true}', flush=True)
 
     @unittest.skipUnless(WINDOWS_BROWSER, "Windows x64 containment is required")
     def test_containment_setup_failure_disables_browser_and_preserves_static_download(self):
-        from .test_hls import _video
-
-        body = _video("mp4")
+        body = make_video("mp4")
         with TemporaryDirectory() as directory:
             folder = Path(directory)
             self._configure_worker(folder, {
@@ -472,10 +464,9 @@ print('{"downloaded": true}', flush=True)
 
     @unittest.skipUnless(WINDOWS_BROWSER and find_spec("playwright"), "Windows x64 and Playwright are required")
     def test_saves_video_discovered_by_the_real_browser(self):
-        from .test_hls import _video
         from tls_fixture import tls_fixture
 
-        body = _video("mp4")
+        body = make_video("mp4")
         requested = []
         expired = False
 
@@ -604,9 +595,7 @@ print('{"downloaded": true}', flush=True)
             self.window._download.click()
 
     def test_running_downloads_share_the_total_speed_limit(self):
-        from .test_hls import _video
-
-        body = _video("mp4") + (160_000).to_bytes(4, "big") + b"free" + b"x" * 159_992
+        body = make_video("mp4") + (160_000).to_bytes(4, "big") + b"free" + b"x" * 159_992
         with TemporaryDirectory() as directory:
             folder = Path(directory)
             sources = ("first.mp4", "second.mp4")
@@ -641,9 +630,7 @@ print('{"downloaded": true}', flush=True)
             self.assertEqual(output.read_bytes(), body)
 
     def test_fifo_backfill_cap_changes_and_reserved_paths(self):
-        from .test_hls import _video
-
-        body = _video("mp4")
+        body = make_video("mp4")
         with TemporaryDirectory() as directory:
             folder = Path(directory)
             routes = {}
@@ -691,9 +678,7 @@ print('{"downloaded": true}', flush=True)
             self.assertEqual(list(folder.glob(".ai-support-*")), [])
 
     def test_cancel_selected_and_close_multiple_workers(self):
-        from .test_hls import _video
-
-        body = _video("mp4")
+        body = make_video("mp4")
         with TemporaryDirectory() as directory:
             folder = Path(directory)
             self._configure_worker(folder, {
@@ -729,9 +714,7 @@ print('{"downloaded": true}', flush=True)
             self.assertEqual(list(folder.glob(".ai-support-*")), [])
 
     def test_finished_actions_follow_row_identity_after_removal(self):
-        from .test_hls import _video
-
-        body = _video("mp4")
+        body = make_video("mp4")
         with TemporaryDirectory() as directory:
             folder = Path(directory)
             saved = folder / "space # and %"
@@ -846,7 +829,7 @@ ssl.SSLContext = lambda protocol: FixtureTls()
         from PySide6.QtCore import QProcessEnvironment
 
         environment = QProcessEnvironment.systemEnvironment()
-        test_path = Path(__file__).resolve().parents[1]
+        test_path = Path(__file__).resolve().parents[2]
         paths = [str(fixture), str(test_path), environment.value("PYTHONPATH")]
         environment.insert("PYTHONPATH", os.pathsep.join(path for path in paths if path))
         self._worker_environment = environment

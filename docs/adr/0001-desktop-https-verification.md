@@ -18,4 +18,4 @@ The desktop still accepts only public HTTP(S) destinations. Its transport and au
 
 The desktop accepts media from endpoints with invalid server certificates. It cannot authenticate the HTTPS server in this mode. An interceptor who can modify the connection can substitute page content, media manifests, or downloads.
 
-The [downloader guide](../crawler-and-downloader.md) documents this behavior for source and packaged builds. Verification covers [desktop certificate compatibility](../../tests/video_downloader/test_player_frame.py), [the crawler's verified TLS default](../../tests/crawler/test_crawler.py), and [fallback destination checks](../../tests/video_downloader/test_browser_source.py).
+The [downloader guide](../crawler-and-downloader.md) documents this behavior for source and packaged builds. Verification covers [desktop certificate compatibility](../../tests/video_downloader/engine/extractors/test_player_frame.py), [the crawler's verified TLS default](../../tests/crawler/test_crawler.py), and [fallback destination checks](../../tests/video_downloader/engine/extractors/test_browser_source.py).

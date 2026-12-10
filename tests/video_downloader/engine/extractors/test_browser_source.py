@@ -17,14 +17,14 @@ if not WINDOWS_BROWSER or not find_spec("playwright"):
 from playwright.sync_api import Error as BrowserError
 
 from ai_support.video_downloader.engine.extractors.browser import browser_context, inspect
-from .test_hls import _video
+from ...media_fixture import make_video
 
 URL = "https://video.fixture/"
 
 
 class BrowserTests(unittest.TestCase):
     def test_discovers_a_video_request_created_by_javascript(self):
-        body = _video("mp4")
+        body = make_video("mp4")
         routes = {
             "/": (200, {"Content-Type": "text/html"}, b"<script>setTimeout(() => fetch('/clip'), 100)</script>"),
             "/clip": (200, {"Content-Type": "video/mp4"}, body),

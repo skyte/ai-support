@@ -20,8 +20,7 @@ from ai_support.video_downloader.media.transfer import Transfer
 from yt_dlp.extractor.common import InfoExtractor
 
 from tls_fixture import mapped_network, tls_fixture
-from .test_hls import _video
-from .test_mux import make_track
+from ...media_fixture import make_track, make_video
 
 PAGE = "https://video.fixture/watch"
 MEDIA = "https://media.fixture"
@@ -50,7 +49,7 @@ class ExtractorTests(unittest.TestCase):
         self.requests = []
         self.routes = {}
         self.deadline = monotonic() + 15
-        self.video = _video("mp4")
+        self.video = make_video("mp4")
         self._page([self._direct("/clip.mp4")])
         self.routes["/clip.mp4"] = (200, {"Content-Type": "video/mp4"}, self.video)
 
@@ -158,7 +157,7 @@ class ExtractorTests(unittest.TestCase):
         playlist = b"#EXTM3U\n#EXTINF:0.12,\npart.ts\n#EXT-X-ENDLIST\n"
         self._page([dict(self._direct("/hls"), protocol="m3u8_native")])
         self.routes["/hls"] = (200, {}, playlist)
-        self.routes["/part.ts"] = (200, {}, _video("mpegts"))
+        self.routes["/part.ts"] = (200, {}, make_video("mpegts"))
         with self._network(), patch("yt_dlp.downloader.external.FFmpegFD.real_download") as external:
             source = self._inspect()
             self._save(source)

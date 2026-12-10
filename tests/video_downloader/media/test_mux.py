@@ -1,6 +1,4 @@
-from fractions import Fraction
 from importlib.util import find_spec
-import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -14,34 +12,7 @@ import av
 from ai_support.video_downloader import DownloadError
 from ai_support.video_downloader.media.mux import stage_tracks
 
-
-def make_track(kind, *, fragmented=False, offset=0):
-    data = io.BytesIO()
-    options = {"movflags": "empty_moov+frag_keyframe+default_base_moof"} if fragmented else None
-    with av.open(data, mode="w", format="mp4", options=options) as output:
-        if kind == "video":
-            stream = output.add_stream("h264", rate=25, options={"preset": "ultrafast", "tune": "zerolatency"})
-            stream.width = stream.height = 32
-            stream.pix_fmt = "yuv420p"
-        else:
-            stream = output.add_stream("aac", rate=48000)
-            stream.layout = "mono"
-        for i in range(10):
-            if kind == "video":
-                frame = av.VideoFrame(32, 32, "yuv420p")
-                for plane in frame.planes:
-                    plane.update(bytes([128]) * plane.buffer_size)
-                frame.pts = i + offset
-                frame.time_base = Fraction(1, 25)
-            else:
-                frame = av.AudioFrame(format="fltp", layout="mono", samples=1024)
-                frame.sample_rate = 48000
-                frame.planes[0].update(bytes(frame.planes[0].buffer_size))
-                frame.pts = i * 1024 + offset
-                frame.time_base = Fraction(1, 48000)
-            output.mux(stream.encode(frame))
-        output.mux(stream.encode())
-    return data.getvalue()
+from ..media_fixture import make_track
 
 
 class MuxTests(unittest.TestCase):
