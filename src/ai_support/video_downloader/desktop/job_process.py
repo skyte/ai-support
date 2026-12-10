@@ -3,7 +3,7 @@
 import ctypes
 from ctypes import wintypes
 
-from .job_policy import WINDOWS_BROWSER
+from ..job_policy import WINDOWS_BROWSER
 
 _KILL_ON_JOB_CLOSE = 0x2000
 _BASIC_ACCOUNTING = 1

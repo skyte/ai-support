@@ -9,7 +9,8 @@ from time import monotonic
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
-from .job_process import JobProcess, WINDOWS_BROWSER
+from ..job_policy import WINDOWS_BROWSER
+from .job_process import JobProcess
 
 
 @dataclass(frozen=True)

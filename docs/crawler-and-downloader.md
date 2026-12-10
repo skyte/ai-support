@@ -45,10 +45,11 @@ Run `python -m unittest discover -s tests` for the local fixtures. The desktop a
 | Owner | Responsibility |
 | --- | --- |
 | `crawler` | Read the submitted page, extract text, identify media candidates, and own the shared public HTTP transport. |
-| `video_downloader` | Offer available sources, use yt-dlp or Chromium when needed, and assemble compatible tracks locally. |
-| `ai_support.video_downloader.__main__` | Own the downloader's desktop startup and worker dispatch. The UI accepts a URL, shows results, lets the user choose a save destination, and displays progress and cancellation. |
-| `video_downloader.window` | Own the desktop composition and FIFO scheduling. |
-| `video_downloader.desktop_job` | Own each worker process, its deadline, staging, publication, and cleanup. |
+| `video_downloader.__main__` | Start the desktop window or dispatch a worker command. |
+| `video_downloader.desktop` | Compose the Qt window, schedule the FIFO, and supervise each worker through publication and cleanup. |
+| `video_downloader.engine` | Run worker commands, discover and refresh selected sources, and route downloads. |
+| `video_downloader.media` | Transfer, validate, and assemble local media. |
+| `video_downloader.network` | Apply downloader HTTP policy and supervise the authenticated fallback proxy using the crawler transport. |
 
 Keep the initial workflow local and scoped to the submitted page and the resources needed to read it. Site-wide traversal, browser-profile import, and bypassing DRM or access controls are outside this baseline. The downloader can resolve a submitted URL directly and use crawler results when needed. The standalone build should share this workflow and include Chromium only if it offers browser-based discovery.
 

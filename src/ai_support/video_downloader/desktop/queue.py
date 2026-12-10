@@ -1,0 +1,138 @@
+"""Own the GUI-thread FIFO and running download slots."""
+
+from collections import deque
+from dataclasses import dataclass
+from os.path import normcase
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from ..job_policy import download_timeout
+from .desktop_job import DesktopJob, JobResult
+
+
+@dataclass(frozen=True)
+class DownloadRequest:
+    row_id: int
+    source: dict
+    selected_path: Path
+    destination: Path
+    rate: int
+
+    @property
+    def reservation(self) -> str:
+        return normcase(str(self.destination))
+
+
+
+class DownloadQueue(QObject):
+    changed = Signal()
+    started = Signal(int)
+    cancelling = Signal(int)
+    progress = Signal(int, dict)
+    completed = Signal(object, object)
+
+    def __init__(self, limit: int, parent: QObject) -> None:
+        super().__init__(parent)
+        self._limit = limit
+        self._closing = False
+        self._pending: deque[DownloadRequest] = deque()
+        self._active: dict[int, DesktopJob] = {}
+        self._reservations: set[str] = set()
+        self._dispatch_timer = QTimer(self)
+        self._dispatch_timer.setSingleShot(True)
+        self._dispatch_timer.timeout.connect(self._dispatch)
+
+    @property
+    def counts(self) -> tuple[int, int]:
+        return len(self._active), len(self._pending)
+
+    def set_limit(self, limit: int) -> None:
+        self._limit = limit
+        self._schedule_dispatch()
+
+    def enqueue(self, request: DownloadRequest) -> bool:
+        if self._closing or request.reservation in self._reservations:
+            return False
+        self._reservations.add(request.reservation)
+        self._pending.append(request)
+        self.changed.emit()
+        self._schedule_dispatch()
+        return True
+
+    def _schedule_dispatch(self) -> None:
+        if not self._closing and not self._dispatch_timer.isActive():
+            self._dispatch_timer.start(0)
+
+    def _dispatch(self) -> None:
+        while not self._closing and self._pending and len(self._active) < self._limit:
+            request = self._pending.popleft()
+            error = self._destination_error(request)
+            if error:
+                self._finish(request, JobResult(error))
+                continue
+            command = {
+                "action": "download", "source": request.source,
+                "extension": request.destination.suffix.lower(), "rate_limit": request.rate,
+            }
+            job = DesktopJob(command, download_timeout(request.rate), self, destination=request.destination)
+            self._active[request.row_id] = job
+            job.progress.connect(lambda progress, row_id=request.row_id: self.progress.emit(row_id, progress))
+            job.completed.connect(lambda result, request=request: self._finish(request, result))
+            self.started.emit(request.row_id)
+            job.start()
+        self.changed.emit()
+
+    @staticmethod
+    def _destination_error(request: DownloadRequest) -> str:
+        try:
+            if request.selected_path.parent.resolve(strict=True) != request.destination.parent:
+                return "The selected destination folder changed."
+            if request.destination.exists() or request.destination.is_symlink():
+                return "A file already exists at that destination."
+        except (OSError, RuntimeError):
+            return "Could not access the selected destination."
+        return ""
+
+    def can_cancel(self, row_id: int | None) -> bool:
+        if self._closing or row_id is None:
+            return False
+        job = self._active.get(row_id)
+        if job is not None:
+            return job.stopped_message is None
+        return any(request.row_id == row_id for request in self._pending)
+
+    def cancel(self, row_id: int | None) -> None:
+        if self._closing:
+            return
+        job = self._active.get(row_id)
+        if job is not None:
+            if job.stopped_message is None:
+                self._cancel_running(row_id, job)
+            return
+        for request in self._pending:
+            if request.row_id == row_id:
+                self._pending.remove(request)
+                self._finish(request, JobResult("Cancelled."))
+                break
+
+    def _cancel_running(self, row_id: int, job: DesktopJob) -> None:
+        self.cancelling.emit(row_id)
+        job.stop("Cancelled.")
+        self.changed.emit()
+
+    def _finish(self, request: DownloadRequest, result: JobResult) -> None:
+        self._active.pop(request.row_id, None)
+        self._reservations.remove(request.reservation)
+        self.completed.emit(request, result)
+        if self._closing:
+            self.changed.emit()
+        self._schedule_dispatch()
+
+    def close(self) -> None:
+        self._closing = True
+        self._dispatch_timer.stop()
+        while self._pending:
+            self._finish(self._pending.popleft(), JobResult("Cancelled."))
+        for row_id, job in self._active.items():
+            self._cancel_running(row_id, job)

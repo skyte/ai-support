@@ -19,7 +19,7 @@ def main() -> int:
         )
         return 1
 
-    from .window import DownloaderWindow
+    from .desktop.window import DownloaderWindow
 
     app = QApplication(sys.argv)
     window = DownloaderWindow()

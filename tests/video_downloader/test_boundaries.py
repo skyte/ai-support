@@ -1,5 +1,6 @@
 """Check downloader imports and commands in fresh Python processes."""
 
+from importlib.util import find_spec
 import json
 from pathlib import Path
 import subprocess
@@ -25,6 +26,14 @@ assert not loaded, loaded
         self.assert_imports_stay_lazy(
             "from ai_support.crawler import read_page",
             ("ai_support.video_downloader", "PySide6", "playwright", "yt_dlp"),
+        )
+
+    @unittest.skipUnless(find_spec("PySide6"), "video-downloader extra is required")
+    def test_desktop_window_loads_qt_without_worker_workflows(self):
+        self.assert_imports_stay_lazy(
+            "from ai_support.video_downloader.desktop.window import DownloaderWindow\n"
+            "assert 'PySide6.QtWidgets' in sys.modules",
+            ("ai_support.video_downloader.engine", "playwright", "yt_dlp", "av", "m3u8"),
         )
 
     def test_worker_starts_without_qt_or_eager_optional_engines(self):

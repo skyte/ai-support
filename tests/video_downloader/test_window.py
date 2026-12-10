@@ -9,7 +9,7 @@ from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 
-from ai_support.video_downloader.job_process import WINDOWS_BROWSER
+from ai_support.video_downloader.job_policy import WINDOWS_BROWSER
 
 
 @unittest.skipUnless(find_spec("PySide6"), "video-downloader extra is required")
@@ -18,18 +18,18 @@ class WindowTests(unittest.TestCase):
     def setUpClass(cls):
         from PySide6.QtWidgets import QApplication
 
-        with patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen"}):
+        with patch.dict(os.environ, {"QT_QPA_PLATFORM": os.environ.get("QT_QPA_PLATFORM", "offscreen")}):
             cls.app = QApplication([])
 
     def setUp(self):
         from PySide6.QtCore import QSettings
-        from ai_support.video_downloader.window import DownloaderWindow
+        from ai_support.video_downloader.desktop.window import DownloaderWindow
 
         config = TemporaryDirectory()
         self.addCleanup(config.cleanup)
         self.settings_path = str(Path(config.name) / "settings.ini")
         self.settings = QSettings(self.settings_path, QSettings.Format.IniFormat)
-        from ai_support.video_downloader.desktop_job import DesktopJob
+        from ai_support.video_downloader.desktop.desktop_job import DesktopJob
 
         start = DesktopJob._start_process
         self._worker_environment = None
@@ -91,7 +91,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
 
             destination = fixture / "result.mp4"
             with patch(
-                "ai_support.video_downloader.window.QFileDialog.getSaveFileName",
+                "ai_support.video_downloader.desktop.window.QFileDialog.getSaveFileName",
                 return_value=(str(destination), ""),
             ):
                 self.window._download.click()
@@ -145,10 +145,10 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
 
     def test_persists_download_folder_and_speed_limit(self):
         from PySide6.QtCore import QSettings
-        from ai_support.video_downloader.window import DownloaderWindow
+        from ai_support.video_downloader.desktop.window import DownloaderWindow
 
         with TemporaryDirectory() as directory:
-            with patch("ai_support.video_downloader.window.QFileDialog.getExistingDirectory", return_value=directory):
+            with patch("ai_support.video_downloader.desktop.window.QFileDialog.getExistingDirectory", return_value=directory):
                 self.window._browse.click()
             self.window._speed_limit.setValue(2.4)
             self.window._max_parallel.setValue(3)
@@ -180,7 +180,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             })
             destination = fixture / "result.mp4"
             with patch(
-                "ai_support.video_downloader.window.QFileDialog.getSaveFileName",
+                "ai_support.video_downloader.desktop.window.QFileDialog.getSaveFileName",
                 return_value=(str(destination), ""),
             ):
                 self.window._download.click()
@@ -209,7 +209,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             destination = folder / "Weekend clip.mp4"
             started = monotonic()
             with patch(
-                "ai_support.video_downloader.window.QFileDialog.getSaveFileName",
+                "ai_support.video_downloader.desktop.window.QFileDialog.getSaveFileName",
                 return_value=(str(destination), ""),
             ) as dialog:
                 self.window._download.click()
@@ -221,12 +221,12 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
 
             cancelled = folder / "cancelled.mp4"
             with patch(
-                "ai_support.video_downloader.window.QFileDialog.getSaveFileName",
+                "ai_support.video_downloader.desktop.window.QFileDialog.getSaveFileName",
                 return_value=(str(cancelled), ""),
             ):
                 self.window._download.click()
-            self._wait_for(lambda: bool(self.window._active), "started download")
-            partial = Path(next(iter(self.window._active.values())).command["stage"])
+            self._wait_for(lambda: bool(self.window._queue._active), "started download")
+            partial = Path(next(iter(self.window._queue._active.values())).command["stage"])
             deadline = monotonic() + 5
             while not partial.exists() and monotonic() < deadline:
                 self.app.processEvents()
@@ -261,7 +261,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
 
             destination = fixture / "result.mp4"
             with patch(
-                "ai_support.video_downloader.window.QFileDialog.getSaveFileName",
+                "ai_support.video_downloader.desktop.window.QFileDialog.getSaveFileName",
                 return_value=(str(destination), ""),
             ):
                 self.window._download.click()
@@ -290,7 +290,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
 
             destination = fixture / "result.mp4"
             with patch(
-                "ai_support.video_downloader.window.QFileDialog.getSaveFileName",
+                "ai_support.video_downloader.desktop.window.QFileDialog.getSaveFileName",
                 return_value=(str(destination), ""),
             ):
                 self.window._download.click()
@@ -304,7 +304,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             raced_destination = fixture / "raced.mp4"
             self._on_worker_start = lambda: raced_destination.write_bytes(b"existing")
             with patch(
-                "ai_support.video_downloader.window.QFileDialog.getSaveFileName",
+                "ai_support.video_downloader.desktop.window.QFileDialog.getSaveFileName",
                 return_value=(str(raced_destination), ""),
             ):
                 self.window._download.click()
@@ -324,7 +324,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertEqual(list(Path(parent).iterdir()), [])
 
     def test_failed_to_start_and_invalid_worker_results_do_not_publish(self):
-        from ai_support.video_downloader.desktop_job import DesktopJob
+        from ai_support.video_downloader.desktop.desktop_job import DesktopJob
 
         with TemporaryDirectory() as parent:
             destination = Path(parent) / "video.mp4"
@@ -350,6 +350,33 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.window._inspect.click()
             self._wait_until_idle()
             self.assertEqual(self.window._status.text(), "The destination resolves to a non-public address.")
+
+    @unittest.skipUnless(WINDOWS_BROWSER, "Windows x64 containment is required")
+    def test_containment_setup_failure_disables_browser_and_preserves_static_download(self):
+        from .test_hls import _video
+
+        body = _video("mp4")
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self._configure_worker(folder, {
+                "/": ("text/html", b'<video src="/video.mp4"></video>'),
+                "/video.mp4": ("video/mp4", body),
+            })
+            commands = []
+
+            def observe_inspection():
+                if self.window._job is not None:
+                    commands.append(dict(self.window._job.command))
+
+            self._on_worker_start = observe_inspection
+            with patch("ai_support.video_downloader.desktop.desktop_job.JobProcess", side_effect=OSError):
+                self._inspect_page("http://page.example/")
+            self.assertEqual(len(commands), 1)
+            self.assertIs(commands[0]["browser"], False)
+            destination = folder / "result.mp4"
+            self._enqueue(destination)
+            self._wait_until_idle()
+            self.assertEqual(destination.read_bytes(), body)
 
     @unittest.skipUnless(WINDOWS_BROWSER and find_spec("playwright"), "Windows x64 and Playwright are required")
     def test_saves_video_discovered_by_the_real_browser(self):
@@ -387,7 +414,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             expired = True
             destination = fixture / "result.mp4"
             with patch(
-                "ai_support.video_downloader.window.QFileDialog.getSaveFileName",
+                "ai_support.video_downloader.desktop.window.QFileDialog.getSaveFileName",
                 return_value=(str(destination), ""),
             ):
                 self.window._download.click()
@@ -444,7 +471,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
 
     def _wait_until_idle(self, seconds=10):
         self._wait_for(
-            lambda: self.window._job is None and not self.window._pending and not self.window._active,
+            lambda: self.window._job is None and self.window._queue.counts == (0, 0),
             "desktop jobs to settle",
             seconds,
         )
@@ -469,7 +496,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
 
     def _enqueue(self, destination):
         with patch(
-            "ai_support.video_downloader.window.QFileDialog.getSaveFileName",
+            "ai_support.video_downloader.desktop.window.QFileDialog.getSaveFileName",
             return_value=(str(destination), ""),
         ):
             self.window._download.click()
@@ -495,19 +522,19 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
                 self._inspect_page(f"http://page.example/{name}")
                 self._enqueue(destination)
             self._wait_for(lambda: (folder / "a.mp4.started").exists(), "first transfer")
-            self.assertEqual(len(self.window._active), 1)
+            self.assertEqual(len(self.window._queue._active), 1)
             self.assertEqual(len(list(folder.glob(".ai-support-*"))), 1)
             self.assertEqual(self._row_status(1), "Queued")
             self.assertEqual(self.window._download_counts.text(), "1 running · 3 queued")
 
             self.window._max_parallel.setValue(2)
             self._wait_for(lambda: (folder / "b.mp4.started").exists(), "second transfer after raising cap")
-            self.assertEqual(list(self.window._active), [0, 1])
+            self.assertEqual(list(self.window._queue._active), [0, 1])
             self.assertEqual(len(list(folder.glob(".ai-support-*"))), 2)
             self.window._max_parallel.setValue(1)
             self.assertEqual(self.window._download_counts.text(), "2 running · 2 queued")
             (folder / "b.mp4.release").touch()
-            self._wait_for(lambda: destinations[1].exists() and len(self.window._active) == 1, "second finishes first")
+            self._wait_for(lambda: destinations[1].exists() and len(self.window._queue._active) == 1, "second finishes first")
             self.assertEqual(destinations[1].read_bytes(), body)
             self.assertFalse((folder / "c.mp4.started").exists())
             destinations[2].write_bytes(b"existing")
@@ -540,7 +567,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             for i in range(5):
                 self._enqueue(folder / f"result-{i}.mp4")
             self._wait_for(
-                lambda: len(self.window._active) == 2 and (folder / "video.mp4.started").exists(),
+                lambda: len(self.window._queue._active) == 2 and (folder / "video.mp4.started").exists(),
                 "parallel transfer",
             )
             self.window._table.selectRow(2)
@@ -548,7 +575,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertEqual(self._row_status(2), "Cancelled.")
             self.window._table.selectRow(0)
             self.window._cancel_download.click()
-            self._wait_for(lambda: list(self.window._active) == [1, 3], "only cancelled slot is refilled")
+            self._wait_for(lambda: list(self.window._queue._active) == [1, 3], "only cancelled slot is refilled")
             self.assertEqual(self._row_status(0), "Cancelled.")
             self.window._url.setText("http://page.example/waiting")
             self.window._inspect.click()
@@ -581,10 +608,10 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.window._folder.setText(directory)
             self.window._table.selectRow(0)
             self.assertTrue(self.window._open_folder.isEnabled())
-            with patch("ai_support.video_downloader.window.QDesktopServices.openUrl", return_value=True) as launch:
+            with patch("ai_support.video_downloader.desktop.window.QDesktopServices.openUrl", return_value=True) as launch:
                 self.window._open_folder.click()
                 self.assertEqual(Path(launch.call_args.args[0].toLocalFile()), saved)
-            with patch("ai_support.video_downloader.window.QDesktopServices.openUrl", return_value=False):
+            with patch("ai_support.video_downloader.desktop.window.QDesktopServices.openUrl", return_value=False):
                 self.window._open_folder.click()
             self.assertEqual(self.window._status.text(), "Could not open the saved download folder.")
 
