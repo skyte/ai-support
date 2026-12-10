@@ -17,6 +17,13 @@ video-downloader = [
     "yt-dlp==2026.12.06",
     "playwright==1.65.3; sys_platform == 'win32' and platform_machine == 'AMD64'",
 ]
+test = ["coverage>=7.11,<8"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.coverage.run]
+branch = true
+source_pkgs = ["ai_support"]
+patch = ["subprocess"]
+relative_files = true

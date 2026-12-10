@@ -63,12 +63,18 @@ class ExtractorTests(unittest.TestCase):
 
     def test_generic_engine_extracts_one_html5_embed(self):
         from ai_support.video_downloader.engine.discovery import _extract_with_proxy
-        from ai_support.video_downloader.engine.extractors.yt_dlp import _ProtectedDL, YoutubeDL
+        from ai_support.video_downloader.engine.extractors.yt_dlp import _ProtectedDL
+        from yt_dlp.extractor.generic import GenericIE
+        from yt_dlp.extractor.genericembeds import HTML5MediaEmbedIE
+
+        def add_generic(engine):
+            engine.add_info_extractor(HTML5MediaEmbedIE())
+            engine.add_info_extractor(GenericIE())
 
         self.routes["/watch"] = (200, {"Content-Type": "text/html"}, b'<video src="/clip.mp4"></video>')
         with (
             self._network(),
-            patch.object(_ProtectedDL, "add_default_info_extractors", YoutubeDL.add_default_info_extractors),
+            patch.object(_ProtectedDL, "add_default_info_extractors", add_generic),
             HttpsProxy(deadline=self.deadline, max_bytes=1024**2) as proxy,
         ):
             rows = _extract_with_proxy(PAGE, PAGE, self.deadline, proxy)

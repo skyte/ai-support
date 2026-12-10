@@ -12,6 +12,14 @@
 - Add regression tests for fixes and behavioral coverage for non-trivial changes. Use deterministic fixtures for routine tests. Give network policy, filesystem integrity, and cleanup focused coverage.
 - Verify the affected behavior through its normal entry point. Check relevant failure behavior and integration wiring directly. Run the existing targeted tests and applicable build, lint, or type checks. Report what ran and identify anything still unverified.
 
+GitHub Actions runs the Python suite on Windows x64 for pushes to `main` and pull requests targeting it. The job summary lists total statement and branch coverage first, followed by coverage and missed lines per file. The same runner generates `htmlcov/index.html` locally. Keep OpenSSL on `PATH` for the TLS fixtures and install Chromium on Windows x64.
+
+```sh
+python -m pip install -e ".[video-downloader,test]"
+python -m playwright install chromium  # Windows x64
+python -W error scripts/coverage_report.py
+```
+
 ## Documentation
 
 - Keep READMEs brief and limited to the current system. Include the shortest useful invocation, essential prerequisites, and warnings readers need before running a command. Link to detailed guides and rely on CLI help and the UI for instructions they already provide.
