@@ -13,8 +13,9 @@ AI Support is a repository for independent tools. The first is a local desktop t
 
 ## Feature layout
 
-- Put each feature under `src/ai_support/<feature>/`. Start with `crawler/` for page reading and media discovery and `video_downloader/` for video extraction, format selection, and download. Keep a feature's UI, use cases, and external integrations alongside it. Mirror feature names under `tests/`.
-- Give each runnable tool its own module entry point and optional dependencies. Keep `ai_support` a shared namespace. A tool entry point wires its features together and owns its lifecycle. Expose small typed feature contracts that a separate UI or CLI can reuse.
+- Put each application under `src/ai_support/<application>/` and its features under `src/ai_support/<application>/<feature>/`. Keep a feature's UI, use cases, and external integrations alongside it. Mirror the application and feature layout under `tests/<application>/<feature>/`.
+- `video_downloader/` is the first application package. `crawler/` is a shared library for page reading and media discovery. Keep shared libraries independent of runnable applications.
+- Give each runnable application its own module entry point and optional dependencies. Keep `ai_support` a shared namespace. The application entry point wires its features together and owns the application lifecycle. Expose small typed feature contracts that a separate UI or CLI can reuse.
 - Start with flat modules within each feature. Extract shared code when a second caller demonstrates the need or when a cross-feature security rule needs one owner. Avoid global UI, service, and utility buckets, empty layers, and framework abstractions without a current use.
 
 ## Implementation invariants
