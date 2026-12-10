@@ -69,7 +69,7 @@ Keep the initial workflow local and scoped to the submitted page and the resourc
 
 ## Build a development package
 
-Build on the target OS with native CPython 3.12. The [native packaging workflow](../.github/workflows/package.yml) runs the source suite and artifact smoke on Windows 2025 x64, macOS 15 arm64, and Ubuntu 24.04 x64. These are QA targets. Clean desktop acceptance is required for a supported download.
+Build on the target OS with native CPython 3.12. Use the OS versions in the table for builds intended for those targets. The build host sets the Linux glibc and macOS compatibility floor. The [native packaging workflow](../.github/workflows/package.yml) runs the source suite and artifact smoke on Windows 2025 x64, macOS 15 arm64, and Ubuntu 24.04 x64. These are QA targets. Clean desktop acceptance is required for a supported download.
 
 From the checkout in a fresh virtual environment:
 

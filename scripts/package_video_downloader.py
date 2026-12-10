@@ -10,6 +10,7 @@ import ssl
 import struct
 import subprocess
 import sys
+import sysconfig
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -77,7 +78,7 @@ def git(*arguments: str) -> str:
     return subprocess.check_output(["git", *arguments], cwd=ROOT, text=True, timeout=10).strip()
 
 
-def write_notices(output: Path, packages: list[str], chromium: Path | None) -> list[str]:
+def write_notices(output: Path, packages: list[str], chromium: Path | None, openssl: Path | None) -> list[str]:
     with ZipFile(output, "w", compression=ZIP_DEFLATED) as notices:
         for name in packages:
             installed = distribution(name)
@@ -92,19 +93,38 @@ def write_notices(output: Path, packages: list[str], chromium: Path | None) -> l
             driver = distribution("playwright").locate_file("playwright/driver")
             notices.write(driver / "LICENSE", "playwright/driver-LICENSE")
             notices.write(chromium / "LICENSE.headless_shell", "chromium/LICENSE.headless_shell")
-        for group, directory, candidates in (
-            ("cpython", Path(sys.base_prefix), ("LICENSE.txt", "LICENSE")),
-            ("ai-support", ROOT, ("LICENSE",)),
-        ):
-            for name in candidates:
-                license_path = directory / name
-                if license_path.is_file():
-                    notices.write(license_path, f"{group}/{name}")
-                    break
+        python_licenses = (
+            Path(sys.base_prefix) / "LICENSE.txt",
+            Path(sys.base_prefix) / "LICENSE",
+            Path(sysconfig.get_path("stdlib")) / "LICENSE.txt",
+        )
+        python_license = next((path for path in python_licenses if path.is_file()), None)
+        if python_license is not None:
+            notices.write(python_license, f"cpython/{python_license.name}")
+        if (ROOT / "LICENSE").is_file():
+            notices.write(ROOT / "LICENSE", "ai-support/LICENSE")
+        if openssl is not None:
+            notices.write(openssl, "openssl/copyright")
+            apache = Path("/usr/share/common-licenses/Apache-2.0")
+            if apache.is_file():
+                notices.write(apache, "openssl/Apache-2.0")
         return sorted(notices.namelist())
 
 
-def write_inventory(artifact: Path, target: Target, source: dict) -> None:
+def ubuntu_openssl_notice(runtime: Path) -> Path | None:
+    notice = Path("/usr/share/doc/libssl3t64/copyright")
+    system_libraries = Path("/usr/lib/x86_64-linux-gnu")
+    libraries = ("libssl.so.3", "libcrypto.so.3")
+    if notice.is_file() and all(
+        (runtime / name).is_file() and (system_libraries / name).is_file()
+        and sha256(runtime / name) == sha256(system_libraries / name)
+        for name in libraries
+    ):
+        return notice
+    return None
+
+
+def write_inventory(artifact: Path, target: Target, source: dict, frozen: Path) -> None:
     import av
 
     packages = ["PySide6-Essentials", "shiboken6", "av", "m3u8", "yt-dlp", "PyInstaller"]
@@ -116,7 +136,8 @@ def write_inventory(artifact: Path, target: Target, source: dict) -> None:
         browser["node"] = subprocess.check_output([str(driver), "--version"], text=True, timeout=10).strip()
         packages.extend(("playwright", "greenlet"))
     notices = artifact.with_name(f"{artifact.name}.notices.zip")
-    notice_files = write_notices(notices, packages, shell)
+    openssl = ubuntu_openssl_notice(frozen / target.bundle / "_internal") if target is LINUX else None
+    notice_files = write_notices(notices, packages, shell, openssl)
     manifest = {
         "source": source,
         "operating_system": platform.platform(),
@@ -125,6 +146,10 @@ def write_inventory(artifact: Path, target: Target, source: dict) -> None:
         "python": platform.python_version(),
         "openssl": ssl.OPENSSL_VERSION,
         "packages": {name: distribution(name).version for name in packages},
+        "pyinstaller_hooks": distribution("pyinstaller-hooks-contrib").version,
+        "license_expressions": {
+            name: distribution(name).metadata.get("License-Expression") for name in packages
+        },
         "ffmpeg": {"version": av.ffmpeg_version_info, "libraries": av.library_versions},
         "chromium": browser,
         "artifact": {"file": artifact.name, "sha256": sha256(artifact)},
@@ -134,6 +159,26 @@ def write_inventory(artifact: Path, target: Target, source: dict) -> None:
     artifact.with_name(f"{artifact.name}.build.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8",
     )
+
+
+def publish(artifact: Path) -> None:
+    # The OS releases this lock on close and if the publisher exits unexpectedly.
+    with (DIST / f".{artifact.name}.lock").open("a+b") as lock:
+        if sys.platform == "win32":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for file in (
+            artifact,
+            artifact.with_name(f"{artifact.name}.notices.zip"),
+            artifact.with_name(f"{artifact.name}.build.json"),
+        ):
+            file.replace(DIST / file.name)
 
 
 def main() -> None:
@@ -166,10 +211,8 @@ def main() -> None:
             )
         if not artifact.is_file() or not artifact.stat().st_size:
             raise SystemExit(f"Missing packaging output: {target.file}")
-        write_inventory(artifact, target, source)
-        for file in (artifact, artifact.with_name(f"{target.file}.notices.zip"),
-                     artifact.with_name(f"{target.file}.build.json")):
-            file.replace(DIST / file.name)
+        write_inventory(artifact, target, source, frozen)
+        publish(artifact)
     print(DIST / target.file)
 
 
