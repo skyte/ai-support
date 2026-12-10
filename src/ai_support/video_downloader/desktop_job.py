@@ -1,0 +1,192 @@
+"""Own a single Qt worker process and its job files."""
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic
+
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
+
+from .job_process import JobProcess, WINDOWS_BROWSER
+
+
+@dataclass(frozen=True)
+class JobResult:
+    message: str = ""
+    inspection: dict | None = None
+    published: bool = False
+
+
+class DesktopJob(QObject):
+    progress = Signal(dict)
+    completed = Signal(object)
+
+    def __init__(self, command: dict, seconds: int, parent: QObject, *, destination: Path | None = None) -> None:
+        super().__init__(parent)
+        self.command = command
+        self.destination = destination
+        self.directory: TemporaryDirectory[str] | None = None
+        self.process_tree: JobProcess | None = None
+        self.stopped_message: str | None = None
+        self.process = QProcess(self)
+        self.process.started.connect(self._send_command)
+        self.process.finished.connect(self._process_finished)
+        self.process.errorOccurred.connect(self._process_error)
+        self.process.readyReadStandardError.connect(self._read_progress)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(lambda: self.stop("The job exceeded its time limit."))
+        self._seconds = seconds
+        self._progress_output = b""
+        self._settled = False
+
+    def start(self) -> None:
+        if self.destination is not None:
+            try:
+                self.directory = TemporaryDirectory(prefix=".ai-support-", dir=self.destination.parent, delete=False)
+            except OSError:
+                self._complete(JobResult("Could not create a staging directory at that destination."))
+                return
+            self.command["stage"] = str(Path(self.directory.name) / "media")
+        elif WINDOWS_BROWSER:
+            try:
+                self.directory = TemporaryDirectory(prefix="ai-support-inspect-", delete=False)
+            except OSError:
+                pass
+        self.timer.start(self._seconds * 1000)
+        self._start_process()
+
+    def _start_process(self) -> None:
+        environment = self.process.processEnvironment()
+        if environment.isEmpty():
+            environment = QProcessEnvironment.systemEnvironment()
+        for name in ("DEBUG", "DEBUG_FILE", "PWDEBUG", "CHROME_LOG_FILE", "SSLKEYLOGFILE"):
+            environment.remove(name)
+        if self._can_contain_browser():
+            for name in ("TMP", "TEMP"):
+                environment.insert(name, self.directory.name)
+        self.process.setProcessEnvironment(environment)
+        self.process.start(sys.executable, ["-m", "ai_support.video_downloader", "--worker"])
+
+    def _can_contain_browser(self) -> bool:
+        return WINDOWS_BROWSER and self.directory is not None and (
+            self.command["action"] == "inspect" or self.command.get("source", {}).get("strategy") == "browser"
+        )
+
+    def _send_command(self) -> None:
+        if self.stopped_message is not None:
+            self.process.kill()
+            return
+        if self._can_contain_browser():
+            try:
+                self.process_tree = JobProcess(self.process.processId())
+            except OSError:
+                pass
+        self.command["browser"] = self.process_tree is not None
+        self.process.write(json.dumps(self.command, ensure_ascii=False).encode("utf-8"))
+        self.process.closeWriteChannel()
+
+    def stop(self, message: str) -> None:
+        if self._settled or self.stopped_message is not None:
+            return
+        self.stopped_message = message
+        if self.process_tree is not None:
+            try:
+                self.process_tree.terminate()
+                return
+            except OSError:
+                pass
+        if self.process.state() == QProcess.ProcessState.Running:
+            self.process.kill()
+
+    def _process_error(self, error: QProcess.ProcessError) -> None:
+        if error == QProcess.ProcessError.FailedToStart:
+            self._complete(JobResult(self.stopped_message or "Could not start the desktop worker."))
+
+    def _read_progress(self) -> None:
+        data = bytes(self.process.readAllStandardError())
+        lines = (self._progress_output + data).split(b"\n")
+        self._progress_output = lines.pop()[-1024:]
+        if self.stopped_message is not None:
+            return
+        for line in lines:
+            if line.startswith(b"progress ") and len(line) <= 1024:
+                try:
+                    record = json.loads(line.removeprefix(b"progress "))
+                except (ValueError, UnicodeError):
+                    continue
+                if isinstance(record, dict):
+                    self.progress.emit(record)
+
+    def _process_finished(self, exit_code: int, exit_status: QProcess.ExitStatus) -> None:
+        self.timer.stop()
+        output = bytes(self.process.readAllStandardOutput())
+        if self.process_tree is not None:
+            try:
+                if self.process_tree.active():
+                    self.process_tree.terminate()
+            except OSError:
+                self._containment_failed()
+                return
+        self._reap_and_finish(monotonic() + 5, output, exit_code, exit_status)
+
+    def _reap_and_finish(self, deadline: float, output: bytes, exit_code: int, exit_status: QProcess.ExitStatus) -> None:
+        if self.process_tree is not None:
+            try:
+                if self.process_tree.active():
+                    if monotonic() >= deadline:
+                        raise OSError("Browser descendants did not exit")
+                    QTimer.singleShot(25, self, lambda: self._reap_and_finish(deadline, output, exit_code, exit_status))
+                    return
+            except OSError:
+                self._containment_failed()
+                return
+        if self.stopped_message is not None:
+            result = JobResult(self.stopped_message)
+        elif exit_code != 0 or exit_status != QProcess.ExitStatus.NormalExit:
+            result = JobResult("The desktop worker stopped unexpectedly.")
+        else:
+            result = self._result(output)
+        self._complete(result)
+
+    def _result(self, output: bytes) -> JobResult:
+        try:
+            result = json.loads(output)
+            if "error" in result and isinstance(result["error"], str):
+                return JobResult(result["error"])
+            if self.destination is not None:
+                if result["downloaded"] is not True:
+                    raise ValueError("Missing download confirmation")
+                # An existing target makes publication fail atomically.
+                self.destination.hardlink_to(self.command["stage"])
+                return JobResult("Video saved.", published=True)
+            if not isinstance(result["media"], list):
+                raise ValueError("Invalid media list")
+            return JobResult(inspection=result)
+        except FileExistsError:
+            return JobResult("A file already exists at that destination.")
+        except OSError:
+            return JobResult("Could not finalize the download on the selected filesystem.")
+        except (KeyError, TypeError, ValueError):
+            return JobResult("The desktop worker returned an invalid result.")
+
+    def _containment_failed(self) -> None:
+        self._complete(JobResult("Could not confirm Chromium stopped. The staging directory was kept."), clean=False)
+
+    def _complete(self, result: JobResult, *, clean: bool = True) -> None:
+        if self._settled:
+            return
+        self._settled = True
+        self.timer.stop()
+        if self.process_tree is not None:
+            self.process_tree.close()
+        if clean and self.directory is not None:
+            try:
+                self.directory.cleanup()
+            except OSError:
+                message = f"{result.message} Could not remove the staging directory.".strip()
+                result = JobResult(message, result.inspection, result.published)
+        self.completed.emit(result)
+        self.deleteLater()

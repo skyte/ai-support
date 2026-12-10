@@ -1,15 +1,10 @@
 """Qt Widgets frontend for one desktop download job at a time."""
 
-from dataclasses import dataclass
-import json
 from math import ceil
 from pathlib import Path
-import sys
-from tempfile import TemporaryDirectory
-from time import monotonic
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, QStandardPaths, QTimer, Qt
+from PySide6.QtCore import QSettings, QStandardPaths, QTimer, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QComboBox,
@@ -28,19 +23,9 @@ from PySide6.QtWidgets import (
 from ai_support.crawler.public_http import MAX_URL_LENGTH
 
 from .download import download_timeout
-from .job_process import JobProcess, WINDOWS_BROWSER
+from .desktop_job import DesktopJob, JobResult
 from .sources import INSPECT_SECONDS
 from .transfer import MAX_RATE, MB_BYTES
-
-
-@dataclass
-class _Job:
-    command: dict
-    directory: TemporaryDirectory[str] | None = None
-    destination: Path | None = None
-    stopped_message: str | None = None
-    process_tree: JobProcess | None = None
-    environment: QProcessEnvironment | None = None
 
 
 class DownloaderWindow(QWidget):
@@ -48,10 +33,9 @@ class DownloaderWindow(QWidget):
         super().__init__()
         self.setWindowTitle("Video Downloader")
         self.resize(640, 350)
-        self._job: _Job | None = None
+        self._job: DesktopJob | None = None
         self._closing = False
         self._settings = settings if settings is not None else QSettings("AI Support", "Video Downloader")
-        self._progress_output = b""
 
         self._url = QLineEdit()
         self._url.setMaxLength(MAX_URL_LENGTH + 1)
@@ -97,14 +81,6 @@ class DownloaderWindow(QWidget):
         for widget in (self._download, self._cancel, self._progress, self._status):
             layout.addWidget(widget)
 
-        self._process = QProcess(self)
-        self._process.readyReadStandardError.connect(self._read_progress)
-        self._process.started.connect(self._send_command)
-        self._process.finished.connect(self._job_finished)
-        self._process.errorOccurred.connect(self._process_error)
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.timeout.connect(lambda: self._stop_job("The job exceeded its time limit."))
         self._url.textChanged.connect(self._url_changed)
         self._url.returnPressed.connect(self._find_videos)
         self._inspect.clicked.connect(self._find_videos)
@@ -152,13 +128,7 @@ class DownloaderWindow(QWidget):
         if self._job is not None or not url:
             return
         self._media.clear()
-        directory = None
-        if WINDOWS_BROWSER:
-            try:
-                directory = TemporaryDirectory(prefix="ai-support-inspect-", delete=False)
-            except OSError:
-                pass
-        self._start_job(_Job({"action": "inspect", "url": url}, directory), INSPECT_SECONDS + 5, "Looking for videos…")
+        self._start_job({"action": "inspect", "url": url}, INSPECT_SECONDS + 5, "Looking for videos…")
 
     def _save_video(self) -> None:
         candidate = self._media.currentData()
@@ -180,7 +150,6 @@ class DownloaderWindow(QWidget):
             if destination.exists() or destination.is_symlink():
                 self._status.setText("A file already exists at that destination.")
                 return
-            directory = TemporaryDirectory(prefix=".ai-support-", dir=destination.parent, delete=False)
         except OSError:
             self._status.setText("Could not create a staging directory at that destination.")
             return
@@ -188,81 +157,31 @@ class DownloaderWindow(QWidget):
         command = {
             "action": "download",
             "source": candidate["recipe"],
-            "stage": str(Path(directory.name) / "media"),
             "extension": destination.suffix.lower(),
             "rate_limit": rate_limit,
         }
-        self._start_job(_Job(command, directory, destination), download_timeout(rate_limit), "Downloading…")
+        self._start_job(command, download_timeout(rate_limit), "Downloading…", destination=destination)
 
-    def _start_job(self, job: _Job, seconds: int, message: str) -> None:
+    def _start_job(self, command: dict, seconds: int, message: str, *, destination: Path | None = None) -> None:
+        job = DesktopJob(command, seconds, self, destination=destination)
         self._job = job
-        self._progress_output = b""
+        job.progress.connect(self._receive_progress)
+        job.completed.connect(self._job_finished)
         self._progress.setRange(0, 0)
         self._set_busy(True)
         self._status.setText(message)
-        self._timer.start(seconds * 1000)
-        job.environment = self._process.processEnvironment()
-        environment = QProcessEnvironment(job.environment)
-        if environment.isEmpty():
-            environment = QProcessEnvironment.systemEnvironment()
-        for name in ("DEBUG", "DEBUG_FILE", "PWDEBUG", "CHROME_LOG_FILE", "SSLKEYLOGFILE"):
-            environment.remove(name)
-        if self._can_contain_browser(job):
-            for name in ("TMP", "TEMP"):
-                environment.insert(name, job.directory.name)
-        self._process.setProcessEnvironment(environment)
-        self._process.start(sys.executable, ["-m", "ai_support.video_downloader", "--worker"])
-
-    @staticmethod
-    def _can_contain_browser(job: _Job) -> bool:
-        return WINDOWS_BROWSER and job.directory is not None and (
-            job.command["action"] == "inspect" or job.command.get("source", {}).get("strategy") == "browser"
-        )
-
-    def _send_command(self) -> None:
-        job = self._job
-        if job is None:
-            return
-        if job.stopped_message is not None:
-            self._process.kill()
-            return
-        if self._can_contain_browser(job):
-            try:
-                job.process_tree = JobProcess(self._process.processId())
-            except OSError:
-                pass
-        job.command["browser"] = job.process_tree is not None
-        self._process.write(json.dumps(job.command, ensure_ascii=False).encode("utf-8"))
-        self._process.closeWriteChannel()
+        job.start()
 
     def _stop_job(self, message: str) -> None:
-        if self._job is not None and self._job.stopped_message is None:
-            self._job.stopped_message = message
+        if self._job is not None:
             self._cancel.setEnabled(False)
-            if self._job.process_tree is not None:
-                try:
-                    self._job.process_tree.terminate()
-                    return
-                except OSError:
-                    pass
-            self._process.kill()
+            self._job.stop(message)
 
-    def _process_error(self, error: QProcess.ProcessError) -> None:
-        if error == QProcess.ProcessError.FailedToStart:
-            self._complete("Could not start the desktop worker.")
-
-    def _read_progress(self) -> None:
-        data = self._progress_output + bytes(self._process.readAllStandardError())
-        *lines, pending = data.split(b"\n")
-        self._progress_output = pending if len(pending) <= 1024 else b""
-        if self._job is None or self._job.stopped_message is not None:
+    def _receive_progress(self, progress: dict) -> None:
+        try:
+            self._show_progress(progress)
+        except (KeyError, TypeError, ValueError, OverflowError):
             return
-        for line in lines:
-            if line.startswith(b"progress ") and len(line) <= 1024:
-                try:
-                    self._show_progress(json.loads(line.removeprefix(b"progress ")))
-                except (KeyError, TypeError, ValueError, OverflowError):
-                    continue
 
     def _show_progress(self, progress: dict) -> None:
         if progress.get("resolving"):
@@ -294,95 +213,44 @@ class DownloaderWindow(QWidget):
             details.append("Time remaining unknown")
         self._status.setText(" · ".join(details))
 
-    def _job_finished(self, exit_code: int, exit_status: QProcess.ExitStatus) -> None:
-        output = bytes(self._process.readAllStandardOutput())
-        job = self._job
-        if job is None:
-            return
-        self._timer.stop()
-        if job.process_tree is not None:
-            try:
-                if job.process_tree.active():
-                    job.process_tree.terminate()
-            except OSError:
-                self._complete("Could not confirm Chromium stopped. The staging directory was kept.", clean=False)
-                return
-        self._reap_and_finish(job, monotonic() + 5, output, exit_code, exit_status)
-
-    def _reap_and_finish(self, job: _Job, deadline: float, output: bytes, exit_code, exit_status) -> None:
-        if job.process_tree is not None:
-            try:
-                if job.process_tree.active() != 0:
-                    if monotonic() >= deadline:
-                        raise OSError("Browser descendants did not exit")
-                    QTimer.singleShot(25, lambda: self._reap_and_finish(job, deadline, output, exit_code, exit_status))
-                    return
-            except OSError:
-                self._complete("Could not confirm Chromium stopped. The staging directory was kept.", clean=False)
-                return
-        if job.stopped_message:
-            self._complete(job.stopped_message)
-            return
-        if exit_code != 0 or exit_status != QProcess.ExitStatus.NormalExit:
-            self._complete("The desktop worker stopped unexpectedly.")
-            return
-        try:
-            result = json.loads(output)
-            if "error" in result:
-                message = result["error"]
-            elif job.destination is not None and result["downloaded"] is True:
-                # Atomic publication fails if a file appeared after the dialog.
-                job.destination.hardlink_to(str(job.command["stage"]))
-                message = "Video saved."
-            else:
-                for index, candidate in enumerate(result["media"], start=1):
-                    host = urlsplit(candidate["url"]).hostname
-                    format_label = "HLS → MP4" if candidate["hls"] else candidate["extension"]
-                    size = _format_size(candidate["size"]) if candidate["size"] is not None else "Size unknown"
-                    if candidate["estimated_size"]:
-                        size = f"~{size}"
-                    name = candidate["name"]
-                    if name == "Video":
-                        name = f"Video {index}"
-                    label = f"{size} · {format_label} · {name} · {host}"
-                    self._media.addItem(label, candidate)
-                    self._media.setItemData(self._media.count() - 1, label, Qt.ItemDataRole.ToolTipRole)
-                self._show_source_tooltip(self._media.currentIndex())
-                if result.get("fallback_error"):
-                    message = result["fallback_error"]
-                elif self._media.count():
-                    message = "Choose a video source to save."
-                elif result["discovered"]:
-                    message = "The page only exposed unsupported video sources."
-                elif self._can_contain_browser(job) and job.process_tree is None:
-                    message = "Chromium discovery is unavailable because its process could not be contained."
-                else:
-                    message = "No supported video sources were found."
-        except FileExistsError:
-            message = "A file already exists at that destination."
-        except OSError:
-            message = "Could not finalize the download on the selected filesystem."
-        except (KeyError, TypeError, ValueError):
-            message = "The desktop worker returned an invalid result."
-        self._complete(message)
-
-    def _complete(self, message: str, *, clean: bool = True) -> None:
+    def _job_finished(self, result: JobResult) -> None:
         job, self._job = self._job, None
-        self._timer.stop()
-        if job is not None:
-            if job.process_tree is not None:
-                job.process_tree.close()
-            if job.environment is not None:
-                self._process.setProcessEnvironment(job.environment)
-            if clean and job.directory is not None:
-                try:
-                    job.directory.cleanup()
-                except OSError:
-                    message = f"{message} Could not remove the staging directory."
+        message = result.message
+        if result.inspection is not None:
+            try:
+                status = self._show_inspection(result.inspection, job)
+            except (KeyError, TypeError, ValueError):
+                self._media.clear()
+                status = "The desktop worker returned an invalid result."
+            message = f"{status} {message}".strip()
         self._set_busy(False)
         self._status.setText(message)
         if self._closing:
             QTimer.singleShot(0, self.close)
+
+    def _show_inspection(self, result: dict, job: DesktopJob) -> str:
+        for index, candidate in enumerate(result["media"], start=1):
+            host = urlsplit(candidate["url"]).hostname
+            format_label = "HLS → MP4" if candidate["hls"] else candidate["extension"]
+            size = _format_size(candidate["size"]) if candidate["size"] is not None else "Size unknown"
+            if candidate["estimated_size"]:
+                size = f"~{size}"
+            name = candidate["name"]
+            if name == "Video":
+                name = f"Video {index}"
+            label = f"{size} · {format_label} · {name} · {host}"
+            self._media.addItem(label, candidate)
+            self._media.setItemData(self._media.count() - 1, label, Qt.ItemDataRole.ToolTipRole)
+        self._show_source_tooltip(self._media.currentIndex())
+        if result.get("fallback_error"):
+            return result["fallback_error"]
+        if self._media.count():
+            return "Choose a video source to save."
+        if result["discovered"]:
+            return "The page only exposed unsupported video sources."
+        if job._can_contain_browser() and job.process_tree is None:
+            return "Chromium discovery is unavailable because its process could not be contained."
+        return "No supported video sources were found."
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._job is None:

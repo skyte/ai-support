@@ -29,6 +29,22 @@ class WindowTests(unittest.TestCase):
         self.addCleanup(config.cleanup)
         self.settings_path = str(Path(config.name) / "settings.ini")
         self.settings = QSettings(self.settings_path, QSettings.Format.IniFormat)
+        from ai_support.video_downloader.desktop_job import DesktopJob
+
+        start = DesktopJob._start_process
+        self._worker_environment = None
+        self._on_worker_start = None
+
+        def start_worker(job):
+            if self._worker_environment is not None:
+                job.process.setProcessEnvironment(self._worker_environment)
+            if self._on_worker_start is not None:
+                job.process.started.connect(self._on_worker_start)
+            start(job)
+
+        fixture_patch = patch.object(DesktopJob, "_start_process", start_worker)
+        fixture_patch.start()
+        self.addCleanup(fixture_patch.stop)
         self.window = DownloaderWindow(settings=self.settings)
         self.window.show()
         self.addCleanup(self.window.close)
@@ -255,7 +271,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertEqual(list(fixture.glob(".ai-support-*")), [])
 
             raced_destination = fixture / "raced.mp4"
-            self.window._process.started.connect(lambda: raced_destination.write_bytes(b"existing"))
+            self._on_worker_start = lambda: raced_destination.write_bytes(b"existing")
             with patch(
                 "ai_support.video_downloader.window.QFileDialog.getSaveFileName",
                 return_value=(str(raced_destination), ""),
@@ -267,26 +283,42 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertEqual(list(fixture.glob(".ai-support-*")), [])
 
     def test_closing_cancels_the_worker_and_removes_partial_output(self):
-        from PySide6.QtCore import QProcess
-        from ai_support.video_downloader.window import _Job
-
         with TemporaryDirectory() as parent:
-            stage = TemporaryDirectory(dir=parent)
-            partial = Path(stage.name) / "media"
-            partial.write_bytes(b"partial")
-            job = _Job(
-                {"action": "inspect", "url": "http://127.0.0.1/"},
-                stage,
-                Path(parent) / "video.mp4",
-            )
-            self.window._process.started.connect(self.window.close)
-            self.window._start_job(job, 10, "Testing shutdown")
+            destination = Path(parent) / "video.mp4"
+            self._on_worker_start = self.window.close
+            self.window._start_job({"action": "download"}, 10, "Testing shutdown", destination=destination)
             self._wait_until_idle()
             self.app.processEvents()
             self.assertFalse(self.window.isVisible())
-            self.assertEqual(self.window._process.state(), QProcess.ProcessState.NotRunning)
-            self.assertFalse(partial.exists())
-            self.assertFalse(job.destination.exists())
+            self.assertEqual(list(Path(parent).iterdir()), [])
+
+    def test_failed_to_start_and_invalid_worker_results_do_not_publish(self):
+        from ai_support.video_downloader.desktop_job import DesktopJob
+
+        with TemporaryDirectory() as parent:
+            destination = Path(parent) / "video.mp4"
+            for executable, arguments, message in (
+                (str(Path(parent) / "missing.exe"), [], "Could not start"),
+                (sys.executable, ["-c", "print('garbage')"], "invalid result"),
+            ):
+                with self.subTest(message=message):
+                    outcomes = []
+
+                    def start(job):
+                        job.completed.connect(lambda result: outcomes.append(result.message))
+                        job.process.start(executable, arguments)
+
+                    with patch.object(DesktopJob, "_start_process", start):
+                        self.window._start_job({"action": "download"}, 10, "Testing", destination=destination)
+                        self._wait_until_idle()
+                    self.assertEqual(len(outcomes), 1)
+                    self.assertIn(message, outcomes[0])
+                    self.assertEqual(list(Path(parent).iterdir()), [])
+
+            self.window._url.setText("http://127.0.0.1/")
+            self.window._inspect.click()
+            self._wait_until_idle()
+            self.assertEqual(self.window._status.text(), "The destination resolves to a non-public address.")
 
     @unittest.skipUnless(WINDOWS_BROWSER and find_spec("playwright"), "Windows x64 and Playwright are required")
     def test_saves_video_discovered_by_the_real_browser(self):
@@ -362,7 +394,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
                     if action == "cancel":
                         self.window._cancel.click()
                     elif action == "timeout":
-                        self.window._timer.start(1)
+                        job.timer.start(1)
                     else:
                         self.window.close()
                     self._wait_until_idle()
@@ -445,4 +477,4 @@ ssl.SSLContext = lambda protocol: FixtureTls()
         test_path = Path(__file__).resolve().parents[1]
         paths = [str(fixture), str(test_path), environment.value("PYTHONPATH")]
         environment.insert("PYTHONPATH", os.pathsep.join(path for path in paths if path))
-        self.window._process.setProcessEnvironment(environment)
+        self._worker_environment = environment
