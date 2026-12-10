@@ -1,85 +1,103 @@
-name: Package Skyte Video Downloader
+name: Stage macOS arm64 for the v0.1.0 draft
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/package.yml'
-      - 'pyproject.toml'
-      - 'LICENSE'
-      - 'packaging/**'
-      - 'scripts/package_video_downloader.py'
-      - 'scripts/smoke_video_downloader.py'
-      - 'src/**'
-      - 'tests/**'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  package:
-    name: ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+  macos:
+    if: github.repository == 'skyte/ai-support' && github.ref == 'refs/heads/build/stage-macos-v0.1.0'
+    runs-on: macos-15
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: windows-x64
-            runner: windows-2025
-            file: skyte-video-downloader-windows-x64.exe
-          - target: macos-arm64
-            runner: macos-15
-            file: skyte-video-downloader-macos-arm64.zip
-          - target: linux-x64
-            runner: ubuntu-24.04
-            file: skyte-video-downloader-linux-x64.tar.gz
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: 8172cf558ffe09e8634f679460ab73539e0e050b
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
-      - name: Install source and packaging dependencies
+          architecture: arm64
+      - name: Install packaging dependencies
         run: python -m pip install ".[video-downloader,test,package]"
-      - name: Check OpenSSL
-        run: openssl version
-      - name: Install Chromium
-        if: runner.os == 'Windows'
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: '0'
-        run: python -m playwright install chromium --only-shell
-      - name: Install Linux GUI dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb xauth fonts-dejavu-core libdbus-1-3 libfontconfig1 libglib2.0-0t64 libegl1 libgl1 libx11-xcb1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0
       - name: Run source tests
         env:
           QT_QPA_PLATFORM: offscreen
-          PLAYWRIGHT_BROWSERS_PATH: '0'
-        run: python -W error -m unittest discover -s tests
-      - name: Build native artifact
-        run: python scripts/package_video_downloader.py
-      - name: Smoke test Windows or macOS artifact
-        if: runner.os != 'Linux'
-        run: python scripts/smoke_video_downloader.py --artifact "dist/${{ matrix.file }}"
-      - name: Smoke test Linux artifact
-        if: runner.os == 'Linux'
-        run: xvfb-run -a python scripts/smoke_video_downloader.py --artifact "dist/${{ matrix.file }}"
-      - name: Upload internal QA artifact
-        if: >-
-          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-          && github.event.repository.private && vars.VIDEO_DOWNLOADER_ARTIFACT_UPLOADS == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: skyte-video-downloader-${{ matrix.target }}
-          path: |
-            dist/${{ matrix.file }}
-            dist/${{ matrix.file }}.build.json
-            dist/${{ matrix.file }}.notices.zip
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
+        run: |
+          openssl version
+          python -W error -m unittest discover -s tests
+      - name: Build and verify the arm64 bundle
+        run: |
+          python scripts/package_video_downloader.py
+          python scripts/smoke_video_downloader.py --artifact dist/skyte-video-downloader-macos-arm64.zip
+      - name: Attach verified files to the unpublished draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          from hashlib import file_digest
+          from http.client import HTTPSConnection
+          import json
+          import os
+          from pathlib import Path
+          from urllib.parse import urlencode
+
+          repo = "/repos/skyte/ai-support"
+          release_id = 477005200
+          release_path = f"{repo}/releases/{release_id}"
+          source_commit = "8172cf558ffe09e8634f679460ab73539e0e050b"
+          basename = "skyte-video-downloader-macos-arm64.zip"
+          headers = {
+              "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+              "User-Agent": "macOS draft release staging",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+
+          def api(host, method, path, body=None, extra=None):
+              connection = HTTPSConnection(host, timeout=180)
+              try:
+                  connection.request(method, path, body, {**headers, **(extra or {})})
+                  response = connection.getresponse()
+                  data = json.loads(response.read())
+                  if response.status >= 300:
+                      raise SystemExit(f"GitHub returned {response.status}: {data.get('message')}")
+                  return data
+              finally:
+                  connection.close()
+
+          def draft():
+              release = api("api.github.com", "GET", release_path)
+              if not release["draft"] or release["tag_name"] != "v0.1.0" or release["target_commitish"] != source_commit:
+                  raise SystemExit("The exact v0.1.0 draft is unavailable.")
+              return release
+
+          directory = Path("dist")
+          manifest = json.loads((directory / (basename + ".build.json")).read_text())
+          assert manifest["source"] == {"commit": source_commit, "dirty": False}
+          assert manifest["architecture"] == "arm64"
+          expected = {}
+          for name in (basename, basename + ".build.json", basename + ".notices.zip"):
+              path = directory / name
+              size = path.stat().st_size
+              with path.open("rb") as stream:
+                  digest = "sha256:" + file_digest(stream, "sha256").hexdigest()
+              current = {item["name"]: item for item in draft()["assets"]}.get(name)
+              if current is None:
+                  with path.open("rb") as stream:
+                      current = api("uploads.github.com", "POST",
+                                    f"{release_path}/assets?" + urlencode({"name": name}), stream,
+                                    {"Content-Type": "application/octet-stream", "Content-Length": str(size)})
+              if current["size"] != size or current["state"] != "uploaded" or current.get("digest") != digest:
+                  raise SystemExit(f"Asset mismatch: {name}")
+              expected[name] = digest
+              print(f"Verified draft asset {name}: {digest}", flush=True)
+
+          release = draft()
+          assert expected.items() <= {item["name"]: item.get("digest") for item in release["assets"]}.items()
+          print(release["html_url"])
+          PY
