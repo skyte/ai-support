@@ -3,8 +3,8 @@ from http.client import HTTPResponse
 from time import monotonic
 import unittest
 
-from ai_support.video_downloader.download import download_timeout
-from ai_support.video_downloader.transfer import MIN_RATE, Transfer
+from ai_support.video_downloader.job_policy import MIN_RATE, download_timeout
+from ai_support.video_downloader.media.transfer import Transfer
 
 from http_fixture import FixtureSocket, response_bytes
 

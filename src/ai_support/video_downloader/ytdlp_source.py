@@ -23,12 +23,12 @@ from yt_dlp.utils import YoutubeDLError
 from ai_support.crawler.public_http import DestinationBlocked, HttpStatusError, remaining
 
 from . import DownloadError
-from .download import _MAX_VIDEO_BYTES
-from .egress import HttpsProxy
-from .hls import _MAX_PLAYLIST_BYTES, _MAX_SEGMENTS, _validate_media
+from .job_policy import MAX_VIDEO_BYTES
+from .network.egress import HttpsProxy
+from .media.hls import MAX_PLAYLIST_BYTES, MAX_SEGMENTS, validate_media_playlist
 from .metadata import _safe_stem
-from .mux import stage_tracks
-from .transfer import Transfer
+from .media.mux import stage_tracks
+from .media.transfer import Transfer
 
 INSPECT_NETWORK_BYTES = 32 * 1024 * 1024
 _PROTOCOLS = {"https": HttpFD, "m3u8_native": HlsFD, "http_dash_segments": DashSegmentsFD}
@@ -226,7 +226,7 @@ def _format(fmt: dict, info: dict) -> dict | None:
             return None
         if protocol == "http_dash_segments":
             fragments = fmt.get("fragments")
-            if not isinstance(fragments, list) or not 1 <= len(fragments) <= _MAX_SEGMENTS:
+            if not isinstance(fragments, list) or not 1 <= len(fragments) <= MAX_SEGMENTS:
                 return None
             base = fmt.get("fragment_base_url") or fmt["url"]
             for fragment in fragments:
@@ -307,7 +307,7 @@ def _renditions(info: dict) -> list[Rendition]:
             ]
             size = int(sum(size_parts)) if all(size_parts) else None
             estimated = size is not None and any(not _number(fmt.get("filesize")) for fmt in pair)
-            if size and size > (_MAX_VIDEO_BYTES // 2 if split else _MAX_VIDEO_BYTES):
+            if size and size > (MAX_VIDEO_BYTES // 2 if split else MAX_VIDEO_BYTES):
                 continue
             height = int(_number(video.get("height")))
             previous = result.get(identity)
@@ -344,15 +344,15 @@ def inspect(url: str, *, proxy: HttpsProxy, deadline: float) -> list[Rendition]:
 
 def _native_hls(engine: _ProtectedDL, fmt: dict) -> None:
     with engine.urlopen(fmt["url"]) as response:
-        data = response.read(_MAX_PLAYLIST_BYTES + 1)
+        data = response.read(MAX_PLAYLIST_BYTES + 1)
         url = response.url
-    if len(data) > _MAX_PLAYLIST_BYTES:
+    if len(data) > MAX_PLAYLIST_BYTES:
         raise DownloadError("The HLS playlist exceeds the supported size.")
     try:
         text = data.decode("utf-8-sig")
         if not text.startswith("#EXTM3U"):
             raise ValueError("Invalid HLS header")
-        _validate_media(m3u8.loads(text, uri=url))
+        validate_media_playlist(m3u8.loads(text, uri=url))
     except (ValueError, KeyError, TypeError, IndexError):
         raise DownloadError("The extracted HLS playlist is invalid.") from None
     if not HlsFD.can_download(text, fmt) or any(
@@ -387,7 +387,7 @@ def _download(engine, selected: Rendition, stage: Path, work: Path, deadline: fl
     inputs = []
     completed = 0
     direct = len(selected.formats) == 1 and selected.formats[0]["protocol"] == "https"
-    budget = _MAX_VIDEO_BYTES if direct else _MAX_VIDEO_BYTES // 2
+    budget = MAX_VIDEO_BYTES if direct else MAX_VIDEO_BYTES // 2
     transfer.start_file(selected.size)
 
     for index, fmt in enumerate(selected.formats):
@@ -425,4 +425,4 @@ def _download(engine, selected: Rendition, stage: Path, work: Path, deadline: fl
         inputs.append((track, kinds))
 
     transfer.processing()
-    stage_tracks(inputs, stage, selected.extension, deadline=deadline, max_bytes=_MAX_VIDEO_BYTES, direct=direct)
+    stage_tracks(inputs, stage, selected.extension, deadline=deadline, max_bytes=MAX_VIDEO_BYTES, direct=direct)

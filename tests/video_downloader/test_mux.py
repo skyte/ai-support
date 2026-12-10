@@ -12,7 +12,7 @@ if not find_spec("av"):
 import av
 
 from ai_support.video_downloader import DownloadError
-from ai_support.video_downloader.mux import stage_tracks
+from ai_support.video_downloader.media.mux import stage_tracks
 
 
 def make_track(kind, *, fragmented=False, offset=0):

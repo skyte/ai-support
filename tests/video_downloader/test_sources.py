@@ -9,7 +9,7 @@ from ai_support.crawler import DestinationBlocked, MediaCandidate, Page
 from ai_support.crawler.public_http import HttpStatusError
 from ai_support.video_downloader import DownloadError
 from ai_support.video_downloader.sources import Source, inspect_sources, save_source
-from ai_support.video_downloader.transfer import Transfer
+from ai_support.video_downloader.media.transfer import Transfer
 
 
 PAGE = "https://player.example/videos/abc/clip/"

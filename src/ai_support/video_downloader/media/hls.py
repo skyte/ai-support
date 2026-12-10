@@ -14,13 +14,13 @@ from ai_support.crawler.public_http import (
     CrawlError, DestinationBlocked, HttpStatusError, TransferInterrupted, read_chunks, remaining,
 )
 
-from . import DownloadError
-from .http import open_download_url
+from .. import DownloadError
+from ..network.http import open_download_url
 from .mux import LimitedFile, deny_additional_input, open_local_media
 from .transfer import Transfer
 
-_MAX_PLAYLIST_BYTES = 512 * 1024
-_MAX_SEGMENTS = 8192
+MAX_PLAYLIST_BYTES = 512 * 1024
+MAX_SEGMENTS = 8192
 _MAX_VARIANTS = 10
 _MAX_SEGMENT_ATTEMPTS = 3
 
@@ -33,7 +33,7 @@ def download_hls(
     if playlist.is_variant:
         url, playlist, init_uri, _ = _load_variant(url, playlist, deadline, open_url)
     else:
-        init_uri = _validate_media(playlist)
+        init_uri = validate_media_playlist(playlist)
 
     with TemporaryFile(dir=stage.parent) as source:
         resources = [segment.uri for segment in playlist.segments]
@@ -57,7 +57,7 @@ def download_hls(
 
 
 def _read_playlist(url: str, response: HTTPResponse, deadline: float) -> M3U8:
-    data = b"".join(read_chunks(response, max_bytes=_MAX_PLAYLIST_BYTES, deadline=deadline))
+    data = b"".join(read_chunks(response, max_bytes=MAX_PLAYLIST_BYTES, deadline=deadline))
     try:
         text = data.decode("utf-8-sig")
         if text.partition("\n")[0].strip() != "#EXTM3U":
@@ -84,7 +84,7 @@ def _load_variant(url: str, playlist: M3U8, deadline: float, open_url) -> tuple[
             with open_url(variant_url, deadline=deadline) as (final_url, response):
                 media = _read_playlist(final_url, response, deadline)
             bitrate = variant.stream_info.average_bandwidth or variant.stream_info.bandwidth
-            return final_url, media, _validate_media(media), bitrate
+            return final_url, media, validate_media_playlist(media), bitrate
         except DestinationBlocked:
             raise
         except HttpStatusError as error:
@@ -100,7 +100,7 @@ def estimate_size(url: str, deadline: float, open_url=open_download_url) -> int 
     with open_url(url, deadline=deadline) as (final_url, response):
         playlist = _read_playlist(final_url, response, deadline)
     if not playlist.is_variant:
-        _validate_media(playlist)
+        validate_media_playlist(playlist)
         return None
     _, media, _, bitrate = _load_variant(final_url, playlist, deadline, open_url)
     return int(sum(segment.duration for segment in media.segments) * bitrate / 8) if bitrate else None
@@ -124,10 +124,10 @@ def _append_segment(url: str, source: BinaryIO, deadline: float, max_bytes: int,
             source.truncate()
 
 
-def _validate_media(playlist: M3U8) -> str | None:
+def validate_media_playlist(playlist: M3U8) -> str | None:
     if playlist.is_variant or not playlist.is_endlist or not playlist.segments:
         raise DownloadError("The HLS stream must be a complete video-on-demand playlist.")
-    if playlist.is_i_frames_only or playlist.is_images_only or len(playlist.segments) > _MAX_SEGMENTS:
+    if playlist.is_i_frames_only or playlist.is_images_only or len(playlist.segments) > MAX_SEGMENTS:
         raise DownloadError("The HLS media playlist is outside the supported limits.")
     if any(key is not None and key.method != "NONE" for key in (*playlist.keys, *playlist.session_keys)):
         raise DownloadError("Encrypted HLS streams are unsupported.")

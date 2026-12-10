@@ -12,8 +12,7 @@ from time import monotonic
 
 from ai_support.crawler.public_http import CrawlError, DestinationBlocked, connect_public, https_tunnel_host, remaining
 
-from . import DownloadError
-from .transfer import Transfer
+from .. import DownloadError
 
 _HEADER_BYTES = 8192
 _CONNECTIONS = 12
@@ -33,12 +32,12 @@ def proxy_environment(environment: Mapping[str, str]) -> dict[str, str]:
 
 class HttpsProxy:
     def __init__(
-        self, *, deadline: float, max_bytes: int, transfer: Transfer | None = None,
+        self, *, deadline: float, max_bytes: int, pace: Callable[[int, float, Event], None] | None = None,
         dial: Callable[..., socket.socket] | None = None,
     ):
         self._deadline = deadline
         self._max_bytes = max_bytes
-        self._transfer = transfer
+        self._pace = pace
         self._pace_media = False
         self._dial = dial
         self._stop = Event()
@@ -229,8 +228,8 @@ class HttpsProxy:
             self._received += len(data)
             self._exhausted |= self._received > self._max_bytes
         self.check_budget()
-        if downstream and self._pace_media and self._transfer is not None:
-            self._transfer.pace(len(data), self._deadline, self._stop)
+        if downstream and self._pace_media and self._pace is not None:
+            self._pace(len(data), self._deadline, self._stop)
         target.settimeout(min(_IDLE_SECONDS, remaining(self._deadline)))
         target.sendall(data)
 

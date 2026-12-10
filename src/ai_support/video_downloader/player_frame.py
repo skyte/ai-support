@@ -8,33 +8,12 @@ from urllib.parse import urlsplit, urlunsplit
 from ai_support.crawler import CrawlError, MediaCandidate, Page
 from ai_support.crawler.public_http import read_chunks
 
-from .http import open_download_url
+from .media.formats import is_player_media
+from .network.http import open_download_url
 
 _PAGE_PATH = re.compile(r"/videos/[^/]+/[^/]+/?")
 _PLAYLIST_PATH = re.compile(r"/ts/[a-fA-F0-9]+/ts\.m3u8")
-_MEDIA_PATH = re.compile(r"/vid/[a-fA-F0-9]+\.vid")
 _PLAYER_SOURCE = re.compile(r"""\b(?:var|const|let)\s+OLID\s*=\s*(['"])([A-Za-z0-9+/=]+)\1""")
-
-
-def is_player_media(url: str) -> bool:
-    try:
-        parts = urlsplit(url)
-        return (
-            parts.scheme == "https"
-            and (parts.hostname or "").startswith("cdn1.")
-            and parts.username is None
-            and parts.port in (None, 443)
-            and _MEDIA_PATH.fullmatch(parts.path) is not None
-        )
-    except ValueError:
-        return False
-
-
-def player_media_identity(url: str) -> tuple[str, str] | None:
-    if not is_player_media(url):
-        return None
-    parts = urlsplit(url)
-    return parts.hostname or "", parts.path
 
 
 def find_player_source(page: Page, *, deadline: float | None = None) -> MediaCandidate | None:

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from ai_support.crawler import DestinationBlocked
-from ai_support.video_downloader.egress import EngineUnavailable, HttpsProxy
+from ai_support.video_downloader.network.egress import EngineUnavailable, HttpsProxy
 from ai_support.video_downloader.job_process import WINDOWS_BROWSER
 
 from tls_fixture import mapped_network, tls_fixture

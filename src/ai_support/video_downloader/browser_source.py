@@ -11,7 +11,7 @@ from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTi
 from ai_support.crawler import DestinationBlocked, MediaCandidate
 from ai_support.crawler.public_http import MAX_URL_LENGTH, remaining
 
-from .egress import EngineUnavailable, HttpsProxy, proxy_environment
+from .network.egress import EngineUnavailable, HttpsProxy, proxy_environment
 
 _MAX_CANDIDATES = 25
 _BROWSER_ARGS = (

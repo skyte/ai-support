@@ -8,9 +8,9 @@ from typing import BinaryIO
 
 from ai_support.crawler.public_http import ByteRange, HttpStatusError, RangeUnavailable, TransferInterrupted
 
-from . import DownloadError
-from .http import open_download_url
-from .player_frame import is_player_media
+from .. import DownloadError
+from ..network.http import open_download_url
+from .formats import is_player_media
 from .transfer import Transfer
 
 _INITIAL_BYTES = 64 * 1024

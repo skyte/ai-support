@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from ai_support.crawler import CrawlError, MediaCandidate, Page
 from ai_support.crawler.public_http import ByteRange, open_public_url, read_chunks
 from ai_support.video_downloader import DownloadError
-from ai_support.video_downloader.download import download_to_stage
+from ai_support.video_downloader.media.download import download_to_stage
 from ai_support.video_downloader.player_frame import find_player_source
 
 from http_fixture import FixtureSocket, resolved_ipv4, response_bytes
@@ -86,7 +86,7 @@ class PlayerFallbackTests(unittest.TestCase):
         resumed = _range_socket(body, start=12)
         with (
             TemporaryDirectory() as directory,
-            patch("ai_support.video_downloader.ranged._INITIAL_BYTES", 12),
+            patch("ai_support.video_downloader.media.ranged._INITIAL_BYTES", 12),
             patch("socket.getaddrinfo", return_value=[resolved_ipv4("93.184.216.34", 443)]),
             patch("socket.create_connection", side_effect=[first, broken, resumed]),
             patch("ssl.SSLContext") as context,
@@ -104,7 +104,7 @@ class PlayerFallbackTests(unittest.TestCase):
         changed = _range_socket(_MP4[12:], start=12, etag='"other-version"')
         with (
             TemporaryDirectory() as directory,
-            patch("ai_support.video_downloader.ranged._INITIAL_BYTES", 12),
+            patch("ai_support.video_downloader.media.ranged._INITIAL_BYTES", 12),
             patch("socket.getaddrinfo", return_value=[resolved_ipv4("93.184.216.34", 443)]),
             patch("socket.create_connection", side_effect=[first, changed]),
             patch("ssl.SSLContext") as context,

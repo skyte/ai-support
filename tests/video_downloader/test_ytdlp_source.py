@@ -12,9 +12,9 @@ if not (find_spec("yt_dlp") and find_spec("av") and find_spec("m3u8")):
 
 from ai_support.crawler import DestinationBlocked
 from ai_support.video_downloader import DownloadError
-from ai_support.video_downloader.egress import EngineUnavailable, HttpsProxy
+from ai_support.video_downloader.network.egress import EngineUnavailable, HttpsProxy
 from ai_support.video_downloader.sources import Source, inspect_sources, save_source
-from ai_support.video_downloader.transfer import Transfer
+from ai_support.video_downloader.media.transfer import Transfer
 from yt_dlp.extractor.common import InfoExtractor
 
 from tls_fixture import mapped_network, tls_fixture

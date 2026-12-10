@@ -10,14 +10,15 @@ from ai_support.crawler import CrawlError, DestinationBlocked, MediaCandidate, P
 from ai_support.crawler.public_http import HttpStatusError, MAX_URL_LENGTH, remaining
 
 from . import DownloadError
-from .download import _MAX_VIDEO_BYTES, download_to_stage, suggested_extension
-from .egress import EngineUnavailable, HttpsProxy
+from .media.download import download_to_stage
+from .media.formats import player_media_identity, suggested_extension
+from .job_policy import INSPECT_SECONDS, MAX_VIDEO_BYTES
+from .network.egress import EngineUnavailable, HttpsProxy
 from .job_process import WINDOWS_BROWSER
 from .metadata import describe_media
-from .player_frame import find_player_source, player_media_identity
-from .transfer import Transfer
+from .player_frame import find_player_source
+from .media.transfer import Transfer
 
-INSPECT_SECONDS = 85
 _STATIC_SECONDS = 35
 _EXTRACTOR_SECONDS = 30
 _BROWSER_SECONDS = 20
@@ -262,7 +263,7 @@ def _transfer(source: Source, stage: Path, deadline: float, transfer: Transfer) 
                 source.page_url, verify_tls=False, deadline=min(deadline, monotonic() + _STATIC_SECONDS),
             ).url
         with HttpsProxy(
-            deadline=deadline, max_bytes=2 * _MAX_VIDEO_BYTES + ytdlp.INSPECT_NETWORK_BYTES, transfer=transfer,
+            deadline=deadline, max_bytes=2 * MAX_VIDEO_BYTES + ytdlp.INSPECT_NETWORK_BYTES, pace=transfer.pace,
         ) as proxy:
             ytdlp.save(verified_url, source.identity, stage, source.extension, proxy=proxy, deadline=deadline, transfer=transfer)
     elif source.strategy == "browser":

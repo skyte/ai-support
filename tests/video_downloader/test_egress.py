@@ -7,7 +7,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from ai_support.video_downloader import DownloadError
-from ai_support.video_downloader.egress import HttpsProxy, proxy_environment
+from ai_support.video_downloader.network.egress import HttpsProxy, proxy_environment
 
 from http_fixture import resolved_ipv4
 
@@ -32,6 +32,25 @@ class ProxyTests(unittest.TestCase):
             self.assertEqual(self._read(upstream, 7), b"initial")
             upstream.sendall(b"response")
             self.assertEqual(self._read(client, 8), b"response")
+
+    def test_paces_only_downstream_media_with_the_proxy_deadline_and_stop_event(self):
+        calls = []
+        deadline = monotonic() + 10
+        with HttpsProxy(deadline=deadline, max_bytes=1024, pace=lambda *args: calls.append(args), dial=self._dial) as proxy:
+            with self._client(proxy) as client:
+                client.sendall(self._request(proxy))
+                self.assertIn(b"200 Connection Established", self._reply(client))
+                upstream = self.upstreams.get(timeout=2)
+                upstream.sendall(b"before")
+                self.assertEqual(self._read(client, 6), b"before")
+                proxy.pace_media()
+                client.sendall(b"request")
+                self.assertEqual(self._read(upstream, 7), b"request")
+                upstream.sendall(b"response")
+                self.assertEqual(self._read(client, 8), b"response")
+                self.assertEqual(calls, [(8, deadline, proxy._stop)])
+                self.assertFalse(proxy._stop.is_set())
+        self.assertTrue(proxy._stop.is_set())
 
     def test_bad_auth_and_malformed_connect_never_dial(self):
         with self._proxy() as proxy:

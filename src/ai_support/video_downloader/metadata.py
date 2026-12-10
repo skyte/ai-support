@@ -10,9 +10,9 @@ from urllib.parse import unquote, urlsplit
 from ai_support.crawler import CrawlError, DestinationBlocked, MediaCandidate
 from ai_support.crawler.public_http import ByteRange, HttpStatusError, content_length
 
-from .download import DownloadError, suggested_extension
-from .http import media_opener
-from .player_frame import is_player_media
+from . import DownloadError
+from .network.http import media_opener
+from .media.formats import is_player_media, suggested_extension
 
 _MEDIA_SUFFIXES = {".mp4", ".webm", ".m3u8", ".vid", ".mov", ".m4v"}
 _GENERIC_NAMES = {"video", "index", "master", "playlist", "stream", "media", "download", "file", "play", "ts", "hls"}
@@ -39,7 +39,7 @@ def _describe(candidate: MediaCandidate, extension: str, page_title: str, deadli
     open_url = media_opener(candidate.url, referer)
     try:
         if candidate.is_hls:
-            from .hls import estimate_size
+            from .media.hls import estimate_size
 
             size = estimate_size(candidate.url, deadline, open_url)
             estimated = size is not None

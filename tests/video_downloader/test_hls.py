@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from ai_support.crawler import DestinationBlocked, read_page
 from ai_support.video_downloader import DownloadError
-from ai_support.video_downloader.download import download_to_stage
+from ai_support.video_downloader.media.download import download_to_stage
 
 from http_fixture import FixtureSocket, resolved_ipv4, response_bytes
 

@@ -29,10 +29,8 @@ from PySide6.QtWidgets import (
 
 from ai_support.crawler.public_http import MAX_URL_LENGTH
 
-from .download import download_timeout
 from .desktop_job import DesktopJob, JobResult
-from .sources import INSPECT_SECONDS
-from .transfer import MAX_RATE, MB_BYTES
+from .job_policy import INSPECT_SECONDS, MAX_RATE, MB_BYTES, download_timeout
 
 
 @dataclass(frozen=True)

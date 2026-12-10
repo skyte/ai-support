@@ -10,7 +10,7 @@ import av
 
 from ai_support.crawler.public_http import remaining
 
-from . import DownloadError
+from .. import DownloadError
 
 
 def deny_additional_input(_url: str, _flags: int, _options: dict) -> FileIO:

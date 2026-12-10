@@ -7,9 +7,8 @@ from time import monotonic, sleep
 
 from ai_support.crawler.public_http import read_chunks, remaining
 
-MB_BYTES = 1_000_000
-MIN_RATE = MB_BYTES // 100
-MAX_RATE = 10_000 * MB_BYTES
+from ..job_policy import MAX_RATE, MIN_RATE
+
 _PROGRESS_INTERVAL = 0.25
 _MAX_CHUNK = 64 * 1024
 
