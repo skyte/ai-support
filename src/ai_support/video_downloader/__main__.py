@@ -23,6 +23,7 @@ def main() -> int:
 
     app = QApplication(sys.argv)
     window = DownloaderWindow()
+    app.setApplicationDisplayName(window.windowTitle())
     window.show()
     return app.exec()
 

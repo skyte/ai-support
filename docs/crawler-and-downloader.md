@@ -1,6 +1,6 @@
 # Crawler and downloader
 
-As of 2026-12-10. Baseline is `ai-support` 0.1.0. The video downloader is installed through the `video-downloader` extra and launched with `python -m ai_support.video_downloader`. [pyproject.toml](../pyproject.toml)
+As of 2026-12-10. Skyte Video Downloader is installed through the `video-downloader` extra and launched with `python -m ai_support.video_downloader`. [pyproject.toml](../pyproject.toml)
 
 ## Use the crawler library
 
@@ -88,9 +88,9 @@ On each target, run `python scripts/package_video_downloader.py`. The artifact a
 
 | Target | Artifact | Launch |
 | --- | --- | --- |
-| Windows x64 | `ai-support-video-downloader-windows-x64.exe` | Run the executable. Chromium discovery is bundled. |
-| macOS 15 arm64 | `ai-support-video-downloader-macos-arm64.zip` | Extract and launch `Video Downloader.app`. The development bundle is ad hoc signed. |
-| Ubuntu 24.04 x64 | `ai-support-video-downloader-linux-x64.tar.gz` | Extract and run `video-downloader/video-downloader`. Keep the adjacent `_internal` directory. |
+| Windows x64 | `skyte-video-downloader-windows-x64.exe` | Run the executable. Chromium discovery is bundled. |
+| macOS 15 arm64 | `skyte-video-downloader-macos-arm64.zip` | Extract and launch `Skyte Video Downloader.app`. The development bundle is ad hoc signed. |
+| Ubuntu 24.04 x64 | `skyte-video-downloader-linux-x64.tar.gz` | Extract and run `skyte-video-downloader/skyte-video-downloader`. Keep the adjacent `_internal` directory. |
 
 Static and yt-dlp discovery are available on all build targets. The Windows executable uses its packaged Playwright driver and Chromium. FFmpeg libraries are included via PyAV. The Linux package needs the system libraries used by [Qt's xcb plugin](https://doc.qt.io/qt-6/linux-requirements.html). Use the Ubuntu package list in the workflow for CI setup. Install `libpython3.12` and `binutils` when building with Ubuntu's system Python.
 

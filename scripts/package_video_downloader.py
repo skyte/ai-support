@@ -28,16 +28,16 @@ class Target:
 
 
 WINDOWS = Target(
-    "ai-support-video-downloader-windows-x64.exe", "", "",
+    "skyte-video-downloader-windows-x64.exe", "", "",
     "windows", "qwindows.dll",
 )
 MACOS = Target(
-    "ai-support-video-downloader-macos-arm64.zip", "Video Downloader.app",
-    "Contents/MacOS/video-downloader", "cocoa", "libqcocoa.dylib",
+    "skyte-video-downloader-macos-arm64.zip", "Skyte Video Downloader.app",
+    "Contents/MacOS/skyte-video-downloader", "cocoa", "libqcocoa.dylib",
 )
 LINUX = Target(
-    "ai-support-video-downloader-linux-x64.tar.gz", "video-downloader",
-    "video-downloader", "xcb", "libqxcb.so",
+    "skyte-video-downloader-linux-x64.tar.gz", "skyte-video-downloader",
+    "skyte-video-downloader", "xcb", "libqxcb.so",
 )
 TARGETS = {
     ("win32", "amd64"): WINDOWS,

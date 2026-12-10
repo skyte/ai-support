@@ -1,6 +1,6 @@
-# AI Support
+# Skyte Video Downloader
 
-Independent tools for working with public web content. Video Downloader finds and saves videos from public pages.
+Find and save videos from public web pages.
 
 [Features](#features) · [Downloads](#downloads) · [Screenshot](#screenshot) · [Build from source](#build-from-source)
 
@@ -14,9 +14,9 @@ Independent tools for working with public web content. Video Downloader finds an
 
 | Target | Development artifact |
 | --- | --- |
-| Windows x64 | `ai-support-video-downloader-windows-x64.exe` |
-| macOS 15 arm64 | `ai-support-video-downloader-macos-arm64.zip` |
-| Ubuntu 24.04 x64 | `ai-support-video-downloader-linux-x64.tar.gz` |
+| Windows x64 | `skyte-video-downloader-windows-x64.exe` |
+| macOS 15 arm64 | `skyte-video-downloader-macos-arm64.zip` |
+| Ubuntu 24.04 x64 | `skyte-video-downloader-linux-x64.tar.gz` |
 
 [Native packaging runs](https://github.com/skyte/ai-support/actions/workflows/package.yml) list artifacts when internal QA uploads are enabled. Downloads require access to the private repository. The macOS ZIP contains an ad hoc signed development app.
 
@@ -24,7 +24,7 @@ The desktop accepts HTTPS sources with invalid server certificates. See the [dow
 
 ## Screenshot
 
-![Video Downloader showing an MP4 source and a completed download](docs/images/video-downloader.png)
+![Skyte Video Downloader showing an MP4 source and a completed download](docs/images/video-downloader.png)
 
 ## Build from source
 

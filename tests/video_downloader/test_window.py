@@ -75,7 +75,8 @@ from PySide6.QtCore import QTimer
 class SmokeApplication(QtWidgets.QApplication):
     def exec(self):
         windows = [window for window in self.topLevelWidgets() if window.isVisible()]
-        assert [window.windowTitle() for window in windows] == ["Video Downloader"]
+        assert [window.windowTitle() for window in windows] == ["Skyte Video Downloader"]
+        assert self.applicationDisplayName() == "Skyte Video Downloader"
         QTimer.singleShot(0, self.quit)
         return super().exec()
 

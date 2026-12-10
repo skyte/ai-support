@@ -52,17 +52,17 @@ pyz = PYZ(analysis.pure)
 if windows:
     app = EXE(
         pyz, analysis.scripts, analysis.binaries, analysis.datas,
-        name="ai-support-video-downloader-windows-x64",
+        name="skyte-video-downloader-windows-x64",
         console=True, hide_console="hide-early", upx=False,
     )
 else:
     executable = EXE(
-        pyz, analysis.scripts, name="video-downloader", exclude_binaries=True,
+        pyz, analysis.scripts, name="skyte-video-downloader", exclude_binaries=True,
         console=not macos, target_arch="arm64" if macos else None, upx=False,
     )
     app = COLLECT(
         executable, analysis.binaries, analysis.datas,
-        name="video-downloader", upx=False,
+        name="skyte-video-downloader", upx=False,
     )
     if macos:
-        app = BUNDLE(app, name="Video Downloader.app", bundle_identifier="io.github.skyte.video-downloader")
+        app = BUNDLE(app, name="Skyte Video Downloader.app", bundle_identifier="io.github.skyte.video-downloader")

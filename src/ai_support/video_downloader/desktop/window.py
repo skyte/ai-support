@@ -43,7 +43,7 @@ class DownloadRow:
 class DownloaderWindow(QWidget):
     def __init__(self, settings: QSettings | None = None) -> None:
         super().__init__()
-        self.setWindowTitle("Video Downloader")
+        self.setWindowTitle("Skyte Video Downloader")
         self.resize(740, 520)
         self._job: DesktopJob | None = None
         self._closing = False

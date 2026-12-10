@@ -1,4 +1,4 @@
-name: Package Video Downloader
+name: Package Skyte Video Downloader
 
 on:
   pull_request:
@@ -28,13 +28,13 @@ jobs:
         include:
           - target: windows-x64
             runner: windows-2025
-            file: ai-support-video-downloader-windows-x64.exe
+            file: skyte-video-downloader-windows-x64.exe
           - target: macos-arm64
             runner: macos-15
-            file: ai-support-video-downloader-macos-arm64.zip
+            file: skyte-video-downloader-macos-arm64.zip
           - target: linux-x64
             runner: ubuntu-24.04
-            file: ai-support-video-downloader-linux-x64.tar.gz
+            file: skyte-video-downloader-linux-x64.tar.gz
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,7 +75,7 @@ jobs:
           && github.event.repository.private && vars.VIDEO_DOWNLOADER_ARTIFACT_UPLOADS == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ai-support-video-downloader-${{ matrix.target }}
+          name: skyte-video-downloader-${{ matrix.target }}
           path: |
             dist/${{ matrix.file }}
             dist/${{ matrix.file }}.build.json
