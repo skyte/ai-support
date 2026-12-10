@@ -109,6 +109,40 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
         QTest.keyClick(self.window._url, Qt.Key.Key_D, Qt.KeyboardModifier.AltModifier)
         self.assertIs(self.app.focusWidget(), self.window._folder)
 
+    def test_duplicate_source_titles_keep_distinct_recipes_and_literal_details(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from .test_hls import _video
+
+        first = _video("mp4")
+        second = first + b"\x00\x00\x00\x08free"
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self._configure_worker(folder, {
+                "/": ("text/html", b"<title>Same title</title><video src='/video.mp4?t=private'></video>"
+                      b"<video src='/stream.mp4?t=private'></video>"),
+                "/video.mp4?t=private": ("video/mp4", first),
+                "/stream.mp4?t=private": ("video/mp4", second),
+            })
+            self.window._url.setText("http://page.example/")
+            QTest.keyClick(self.window._url, Qt.Key.Key_Return)
+            self._wait_until_idle()
+            self.assertEqual(self.window._media.itemText(0), "Same title (source 1)")
+            self.assertEqual(self.window._media.itemText(1), "Same title (source 2)")
+            self.window._media.setCurrentIndex(1)
+            details = self.window._source_details.text()
+            self.assertIn("MP4", details)
+            self.assertIn("page.example", details)
+            self.assertNotIn("private", self.window._media.toolTip())
+            self.assertEqual(details, self.window._media.accessibleDescription())
+            destination = folder / "second.mp4"
+            self._enqueue(destination)
+            self._wait_until_idle()
+            self.assertEqual(destination.read_bytes(), second)
+            self.window._url.setText("http://page.example/next")
+            self.assertFalse(self.window._source_details.isVisible())
+            self.assertEqual(self.window._media.accessibleDescription(), "")
+
     def test_persists_download_folder_and_speed_limit(self):
         from PySide6.QtCore import QSettings
         from ai_support.video_downloader.window import DownloaderWindow
@@ -171,7 +205,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.window._inspect.click()
             self._wait_until_idle()
             self.assertIn("Weekend clip", self.window._media.itemText(0))
-            self.assertIn(f"{len(video) / 1000:,.1f} KB", self.window._media.itemText(0))
+            self.assertIn(f"{len(video) / 1000:,.1f} KB", self.window._source_details.text())
             destination = folder / "Weekend clip.mp4"
             started = monotonic()
             with patch(
@@ -252,7 +286,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.window._url.setText("http://page.example/")
             self.window._inspect.click()
             self._wait_until_idle()
-            self.assertIn("HLS → MP4", self.window._media.itemText(0), self.window._status.text())
+            self.assertIn("HLS → MP4", self.window._source_details.text(), self.window._status.text())
 
             destination = fixture / "result.mp4"
             with patch(

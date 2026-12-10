@@ -1,7 +1,8 @@
 """Qt Widgets frontend for video discovery and queued downloads."""
 
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
+from html import escape
 from math import ceil
 from os.path import normcase
 from pathlib import Path
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -75,6 +77,11 @@ class DownloaderWindow(QWidget):
         self._media.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         media_label = QLabel("&Video source")
         media_label.setBuddy(self._media)
+        self._source_details = QLabel()
+        self._source_details.setTextFormat(Qt.TextFormat.PlainText)
+        self._source_details.setWordWrap(True)
+        self._source_details.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._source_details.hide()
         self._download = QPushButton("Add to downloads")
         self._cancel = QPushButton("Cancel search")
         self._cancel_download = QPushButton("Cancel selected download")
@@ -119,7 +126,12 @@ class DownloaderWindow(QWidget):
         preferences.addRow(self._parallel_label, self._max_parallel)
 
         layout = QVBoxLayout(self)
-        for widget in (url_label, self._url, self._inspect, media_label, self._media):
+        url_row = QHBoxLayout()
+        url_row.addWidget(self._url, 1)
+        url_row.addWidget(self._inspect)
+        layout.addWidget(url_label)
+        layout.addLayout(url_row)
+        for widget in (media_label, self._media, self._source_details):
             layout.addWidget(widget)
         layout.addLayout(preferences)
         for widget in (self._download, self._cancel, self._status):
@@ -130,7 +142,7 @@ class DownloaderWindow(QWidget):
         self._url.textChanged.connect(self._url_changed)
         self._url.returnPressed.connect(self._find_videos)
         self._inspect.clicked.connect(self._find_videos)
-        self._media.currentIndexChanged.connect(self._show_source_tooltip)
+        self._media.currentIndexChanged.connect(self._show_source_details)
         self._download.clicked.connect(self._save_video)
         self._browse.clicked.connect(self._choose_folder)
         self._speed_limit.valueChanged.connect(lambda value: self._settings.setValue("speed_limit_mb", value))
@@ -158,9 +170,24 @@ class DownloaderWindow(QWidget):
         self._status.clear()
         self._set_busy(self._job is not None)
 
-    def _show_source_tooltip(self, index: int) -> None:
+    def _show_source_details(self, index: int) -> None:
+        candidate = self._media.itemData(index) if index >= 0 else None
+        details = self._format_source_details(candidate) if candidate is not None else ""
+        self._source_details.setText(details)
+        self._source_details.setVisible(bool(details))
+        self._media.setAccessibleDescription(details)
         tooltip = self._media.itemData(index, Qt.ItemDataRole.ToolTipRole) if index >= 0 else None
         self._media.setToolTip(tooltip or "")
+
+    @staticmethod
+    def _format_source_details(candidate: dict) -> str:
+        host = urlsplit(candidate["url"]).hostname
+        format_label = "HLS → MP4" if candidate["hls"] else candidate["extension"].lstrip(".").upper()
+        size = candidate["size"]
+        size_text = "Size unknown" if size is None else _format_size(size)
+        if size is not None and candidate["estimated_size"]:
+            size_text = f"~{size_text}"
+        return " · ".join(part for part in (format_label, size_text, host) if part)
 
     def _set_busy(self, busy: bool) -> None:
         composing = not busy and not self._closing
@@ -359,19 +386,19 @@ class DownloaderWindow(QWidget):
         self._close_if_idle()
 
     def _show_inspection(self, result: dict, job: DesktopJob) -> str:
-        for index, candidate in enumerate(result["media"], start=1):
-            host = urlsplit(candidate["url"]).hostname
-            format_label = "HLS → MP4" if candidate["hls"] else candidate["extension"]
-            size = _format_size(candidate["size"]) if candidate["size"] is not None else "Size unknown"
-            if candidate["estimated_size"]:
-                size = f"~{size}"
-            name = candidate["name"]
-            if name == "Video":
-                name = f"Video {index}"
-            label = f"{size} · {format_label} · {name} · {host}"
-            self._media.addItem(label, candidate)
-            self._media.setItemData(self._media.count() - 1, label, Qt.ItemDataRole.ToolTipRole)
-        self._show_source_tooltip(self._media.currentIndex())
+        candidates = result["media"]
+        names = [
+            f"Video {index}" if candidate["name"] == "Video" else candidate["name"]
+            for index, candidate in enumerate(candidates, start=1)
+        ]
+        counts = Counter(names)
+        for index, (candidate, name) in enumerate(zip(candidates, names), start=1):
+            title = f"{name} (source {index})" if counts[name] > 1 else name
+            details = self._format_source_details(candidate)
+            tooltip = f"<qt>{escape(title)}<br>{escape(details)}</qt>"
+            self._media.addItem(title, candidate)
+            self._media.setItemData(index - 1, tooltip, Qt.ItemDataRole.ToolTipRole)
+        self._show_source_details(self._media.currentIndex())
         if result.get("fallback_error"):
             return result["fallback_error"]
         if self._media.count():
