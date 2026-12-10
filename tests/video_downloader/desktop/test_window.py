@@ -391,7 +391,7 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
             destination = Path(parent) / "video.mp4"
             for executable, arguments, message in (
                 (str(Path(parent) / "missing.exe"), [], "Could not start"),
-                (sys.executable, ["-c", "print('garbage')"], "invalid result"),
+                (sys.executable, ["-c", "import sys; sys.stdin.buffer.readline(); print('garbage')"], "invalid result"),
             ):
                 with self.subTest(message=message):
                     outcomes = []
