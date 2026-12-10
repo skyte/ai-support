@@ -486,6 +486,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
                 routes[f"/{name}.mp4"] = ("video/mp4", body)
             self._configure_worker(folder, routes, gates=tuple(f"/{name}.mp4" for name in "abcd"))
             destinations = [folder / f"{name}.mp4" for name in "abcd"]
+            self.assertEqual(self.window._download_counts.text(), "0 running · 0 queued")
             self._inspect_page("http://page.example/a")
             self._enqueue(destinations[0])
             self._enqueue(destinations[0])
@@ -497,12 +498,14 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertEqual(len(self.window._active), 1)
             self.assertEqual(len(list(folder.glob(".ai-support-*"))), 1)
             self.assertEqual(self._row_status(1), "Queued")
+            self.assertEqual(self.window._download_counts.text(), "1 running · 3 queued")
 
             self.window._max_parallel.setValue(2)
             self._wait_for(lambda: (folder / "b.mp4.started").exists(), "second transfer after raising cap")
             self.assertEqual(list(self.window._active), [0, 1])
             self.assertEqual(len(list(folder.glob(".ai-support-*"))), 2)
             self.window._max_parallel.setValue(1)
+            self.assertEqual(self.window._download_counts.text(), "2 running · 2 queued")
             (folder / "b.mp4.release").touch()
             self._wait_for(lambda: destinations[1].exists() and len(self.window._active) == 1, "second finishes first")
             self.assertEqual(destinations[1].read_bytes(), body)
@@ -518,6 +521,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self._wait_until_idle()
             self.assertEqual(destinations[3].read_bytes(), body)
             self.assertEqual(self.window._table.item(3, 2).text(), "100%")
+            self._wait_for(lambda: self.window._download_counts.text() == "0 running · 0 queued", "idle counts")
             self.assertEqual(list(folder.glob(".ai-support-*")), [])
 
     def test_cancel_selected_and_close_multiple_workers(self):
@@ -549,10 +553,12 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.window._url.setText("http://page.example/waiting")
             self.window._inspect.click()
             self._wait_for(lambda: (folder / "waiting.started").exists(), "independent inspection")
+            self.assertEqual(self.window._download_counts.text(), "2 running · 1 queued")
             self.window.close()
             self._wait_until_idle()
             self._wait_for(lambda: not self.window.isVisible(), "deferred close")
             self.assertEqual([self._row_status(i) for i in range(5)], ["Cancelled."] * 5)
+            self.assertEqual(self.window._download_counts.text(), "0 running · 0 queued")
             self.assertEqual(list(folder.glob("result-*.mp4")), [])
             self.assertEqual(list(folder.glob(".ai-support-*")), [])
 

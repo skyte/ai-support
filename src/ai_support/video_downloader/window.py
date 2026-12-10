@@ -121,9 +121,15 @@ class DownloaderWindow(QWidget):
         except (TypeError, ValueError):
             cap = 1
         self._max_parallel.setValue(cap if 1 <= cap <= 4 else 1)
-        self._parallel_label = QLabel("&Max parallel downloads")
-        self._parallel_label.setBuddy(self._max_parallel)
-        preferences.addRow(self._parallel_label, self._max_parallel)
+        parallel_label = QLabel("&Max parallel downloads")
+        parallel_label.setBuddy(self._max_parallel)
+        self._download_counts = QLabel()
+        self._download_counts.setTextFormat(Qt.TextFormat.PlainText)
+        download_controls = QHBoxLayout()
+        download_controls.addWidget(parallel_label)
+        download_controls.addWidget(self._max_parallel)
+        download_controls.addWidget(self._download_counts)
+        download_controls.addStretch()
 
         layout = QVBoxLayout(self)
         url_row = QHBoxLayout()
@@ -136,6 +142,7 @@ class DownloaderWindow(QWidget):
         layout.addLayout(preferences)
         for widget in (self._download, self._cancel, self._status):
             layout.addWidget(widget)
+        layout.addLayout(download_controls)
         layout.addWidget(self._table, 1)
         layout.addWidget(self._cancel_download)
 
@@ -151,6 +158,7 @@ class DownloaderWindow(QWidget):
         self._table.itemSelectionChanged.connect(self._update_download_actions)
         self._max_parallel.valueChanged.connect(self._set_parallel_limit)
         self._set_busy(False)
+        self._render_download_counts()
 
     def _default_folder(self) -> Path:
         saved = self._settings.value("download_folder", "", type=str)
@@ -244,6 +252,7 @@ class DownloaderWindow(QWidget):
         self._reservations.add(reservation)
         self._pending.append(request)
         self._add_download_row(request)
+        self._render_download_counts()
         self._schedule_dispatch()
 
     def _start_job(self, command: dict, seconds: int, message: str, *, destination: Path | None = None) -> None:
@@ -284,6 +293,10 @@ class DownloaderWindow(QWidget):
             job.completed.connect(lambda result, request=request: self._finish_download(request, result))
             self._set_row(request.row_id, "Downloading…")
             job.start()
+        self._render_download_counts()
+
+    def _render_download_counts(self) -> None:
+        self._download_counts.setText(f"{len(self._active)} running · {len(self._pending)} queued")
 
     @staticmethod
     def _destination_error(request: DownloadRequest) -> str:
@@ -368,6 +381,8 @@ class DownloaderWindow(QWidget):
         self._rows[request.row_id].finished = True
         self._set_row(request.row_id, result.message, "100%" if result.published else "")
         self._update_download_actions()
+        if self._closing:
+            self._render_download_counts()
         self._schedule_dispatch()
         self._close_if_idle()
 
