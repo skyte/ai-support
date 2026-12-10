@@ -20,7 +20,7 @@ jobs:
     permissions:
       contents: write
     env:
-      SOURCE_COMMIT: 00103ca3a27a73bf631ebffb58ce8b30809c83e6
+      SOURCE_COMMIT: 0eada812beb31c4c8abce3400d3c80414fe3e506
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
