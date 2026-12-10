@@ -14,6 +14,7 @@ from m3u8.model import M3U8
 from ai_support.crawler.public_http import CrawlError, DestinationBlocked, TransferInterrupted, open_public_url, read_chunks, remaining
 
 from . import DownloadError
+from .transfer import Transfer
 
 _MAX_PLAYLIST_BYTES = 512 * 1024
 _MAX_SEGMENTS = 8192
@@ -22,11 +23,11 @@ _MAX_SEGMENT_ATTEMPTS = 3
 
 
 def download_hls(
-    url: str, response: HTTPResponse, stage: Path, *, deadline: float, max_bytes: int,
+    url: str, response: HTTPResponse, stage: Path, *, deadline: float, max_bytes: int, transfer: Transfer,
 ) -> None:
     playlist = _read_playlist(url, response, deadline)
     if playlist.is_variant:
-        url, playlist, init_uri = _load_variant(url, playlist, deadline)
+        url, playlist, init_uri, _ = _load_variant(url, playlist, deadline)
     else:
         init_uri = _validate_media(playlist)
 
@@ -34,8 +35,10 @@ def download_hls(
         resources = [segment.uri for segment in playlist.segments]
         if init_uri:
             resources.insert(0, init_uri)
+        transfer.start_segments(len(resources))
         for uri in resources:
-            _append_segment(_media_url(url, uri), source, deadline, max_bytes)
+            _append_segment(_media_url(url, uri), source, deadline, max_bytes, transfer)
+            transfer.segment_finished()
         source.seek(0)
         prefix = source.read(377)
         source.seek(0)
@@ -45,6 +48,7 @@ def download_hls(
             input_format = "mpegts"
         else:
             raise DownloadError("The HLS stream does not contain supported MP4 or MPEG-TS segments.")
+        transfer.processing()
         _remux_to_mp4(source, input_format, stage, deadline, max_bytes)
 
 
@@ -59,7 +63,7 @@ def _read_playlist(url: str, response: HTTPResponse, deadline: float) -> M3U8:
         raise DownloadError("The server did not return a valid HLS playlist.") from None
 
 
-def _load_variant(url: str, playlist: M3U8, deadline: float) -> tuple[str, M3U8, str | None]:
+def _load_variant(url: str, playlist: M3U8, deadline: float) -> tuple[str, M3U8, str | None, int | None]:
     if any(key.method != "NONE" for key in playlist.session_keys):
         raise DownloadError("Encrypted HLS streams are unsupported.")
     external_groups = {(track.type, track.group_id) for track in playlist.media if track.uri}
@@ -75,7 +79,8 @@ def _load_variant(url: str, playlist: M3U8, deadline: float) -> tuple[str, M3U8,
         try:
             with open_public_url(variant_url, deadline=deadline) as (final_url, response):
                 media = _read_playlist(final_url, response, deadline)
-            return final_url, media, _validate_media(media)
+            bitrate = variant.stream_info.average_bandwidth or variant.stream_info.bandwidth
+            return final_url, media, _validate_media(media), bitrate
         except DestinationBlocked:
             raise
         except (CrawlError, DownloadError) as error:
@@ -83,19 +88,29 @@ def _load_variant(url: str, playlist: M3U8, deadline: float) -> tuple[str, M3U8,
     raise failure
 
 
-def _append_segment(url: str, source: BinaryIO, deadline: float, max_bytes: int) -> None:
+def estimate_size(url: str, deadline: float) -> int | None:
+    with open_public_url(url, deadline=deadline) as (final_url, response):
+        playlist = _read_playlist(final_url, response, deadline)
+    if not playlist.is_variant:
+        return None
+    _, media, _, bitrate = _load_variant(final_url, playlist, deadline)
+    return int(sum(segment.duration for segment in media.segments) * bitrate / 8) if bitrate else None
+
+
+def _append_segment(url: str, source: BinaryIO, deadline: float, max_bytes: int, transfer: Transfer) -> None:
     offset = source.tell()
     for attempt in range(_MAX_SEGMENT_ATTEMPTS):
         try:
             with open_public_url(url, deadline=deadline) as (_, response):
-                for chunk in read_chunks(response, max_bytes=max_bytes - offset, deadline=deadline):
-                    source.write(chunk)
+                for chunk in transfer.chunks(response, max_bytes=max_bytes - offset, deadline=deadline):
+                    transfer.advance(source.write(chunk))
                 if source.tell() == offset:
                     raise DownloadError("The HLS stream contains an empty media resource.")
             return
         except TransferInterrupted:
             if attempt + 1 == _MAX_SEGMENT_ATTEMPTS:
                 raise
+            transfer.advance(offset - source.tell())
             source.seek(offset)
             source.truncate()
 

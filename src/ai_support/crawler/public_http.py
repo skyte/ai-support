@@ -130,8 +130,7 @@ class _PinnedConnection(HTTPConnection):
                 continue
             try:
                 if self._target.tls:
-                    context = ssl.create_default_context(cafile=self._ca_file)
-                    sock = context.wrap_socket(sock, server_hostname=self.host)
+                    sock = ssl.create_default_context(cafile=self._ca_file).wrap_socket(sock, server_hostname=self.host)
             except BaseException:
                 sock.close()
                 raise
@@ -143,6 +142,7 @@ class _PinnedConnection(HTTPConnection):
 @contextmanager
 def open_public_url(
     url: str, *, deadline: float, ca_file: str | None = None, byte_range: ByteRange | None = None,
+    head: bool = False,
 ) -> Iterator[tuple[str, HTTPResponse]]:
     initial_host = _parse_target(url).host if ca_file is not None or byte_range is not None else None
     for hop in range(_MAX_REDIRECTS + 1):
@@ -163,7 +163,7 @@ def open_public_url(
                     headers["Range"] = f"bytes={byte_range.start}-{byte_range.end}"
                     if byte_range.etag is not None and target.host == initial_host:
                         headers["If-Match"] = byte_range.etag
-                connection.request("GET", target.resource, headers=headers)
+                connection.request("HEAD" if head else "GET", target.resource, headers=headers)
                 response = connection.getresponse()
             except ssl.SSLCertVerificationError as error:
                 raise CrawlError(f"TLS certificate verification failed for {target.host}: {error.verify_message}.") from None
@@ -198,25 +198,31 @@ def open_public_url(
                 connection.close()
 
 
-def read_chunks(response: HTTPResponse, *, max_bytes: int, deadline: float) -> Iterator[bytes]:
+def content_length(response: HTTPResponse) -> int | None:
+    lengths = response.headers.get_all("Content-Length", [])
+    if not lengths:
+        return None
+    if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,18}", lengths[0]):
+        raise CrawlError("The server returned an invalid content length.")
+    return int(lengths[0])
+
+
+def read_chunks(
+    response: HTTPResponse, *, max_bytes: int, deadline: float, chunk_size: int = _CHUNK_SIZE,
+) -> Iterator[bytes]:
     if response.headers.get("Content-Encoding", "identity").lower() != "identity":
         raise CrawlError("The server returned an unsupported content encoding.")
-    lengths = response.headers.get_all("Content-Length", [])
+    expected_size = content_length(response)
     transfers = response.headers.get_all("Transfer-Encoding", [])
-    if transfers and (lengths or [value.lower() for value in transfers] != ["chunked"]):
+    if transfers and (expected_size is not None or [value.lower() for value in transfers] != ["chunked"]):
         raise CrawlError("The server returned unsupported response framing.")
-    expected_size = None
-    if lengths:
-        if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,18}", lengths[0]):
-            raise CrawlError("The server returned an invalid content length.")
-        expected_size = int(lengths[0])
-        if expected_size > max_bytes:
-            raise CrawlError("The response exceeds the size limit.")
+    if expected_size is not None and expected_size > max_bytes:
+        raise CrawlError("The response exceeds the size limit.")
     size = 0
     while True:
         remaining(deadline)
         try:
-            chunk = response.read1(min(_CHUNK_SIZE, max_bytes - size + 1))
+            chunk = response.read1(min(chunk_size, max_bytes - size + 1))
         except (OSError, HTTPException):
             raise TransferInterrupted("The connection was interrupted while reading the response.") from None
         remaining(deadline)

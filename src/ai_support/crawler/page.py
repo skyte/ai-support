@@ -20,6 +20,7 @@ _EMBED_SUFFIXES = (".m3u8", ".mp4", ".webm")
 class MediaCandidate:
     url: str
     content_type: str | None = None
+    title: str | None = None
 
     @property
     def is_hls(self) -> bool:
@@ -67,6 +68,7 @@ class _PageParser(HTMLParser):
         self._ignored: list[str] = []
         self._inside_title = False
         self._inside_video = False
+        self._video_title: str | None = None
         self._inside_structured_data = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -81,9 +83,10 @@ class _PageParser(HTMLParser):
             self._inside_title = True
         elif tag == "video":
             self._inside_video = True
-            self._add_media(values.get("src"), values.get("type"))
+            self._video_title = values.get("title")
+            self._add_media(values.get("src"), values.get("type"), self._video_title)
         elif tag == "source" and self._inside_video:
-            self._add_media(values.get("src"), values.get("type"))
+            self._add_media(values.get("src"), values.get("type"), self._video_title)
         elif tag == "meta" and values.get("property") in _VIDEO_PROPERTIES:
             self._add_media(values.get("content"))
 
@@ -97,6 +100,7 @@ class _PageParser(HTMLParser):
             self._inside_title = False
         elif tag == "video":
             self._inside_video = False
+            self._video_title = None
 
     def handle_data(self, data: str) -> None:
         if self._inside_structured_data:
@@ -119,19 +123,21 @@ class _PageParser(HTMLParser):
             elif isinstance(entry, dict):
                 object_type = entry.get("@type")
                 if object_type == "VideoObject" or (isinstance(object_type, list) and "VideoObject" in object_type):
+                    name = entry.get("name")
+                    title = name if isinstance(name, str) else None
                     source = entry.get("contentUrl")
                     if isinstance(source, str):
-                        self._add_media(source)
+                        self._add_media(source, title=title)
                     embed = entry.get("embedUrl")
                     if isinstance(embed, str):
                         try:
                             if urlsplit(embed).path.lower().endswith(_EMBED_SUFFIXES):
-                                self._add_media(embed)
+                                self._add_media(embed, title=title)
                         except ValueError:
                             pass
                 pending.extend(reversed(entry.values()))
 
-    def _add_media(self, source: str | None, content_type: str | None = None) -> None:
+    def _add_media(self, source: str | None, content_type: str | None = None, title: str | None = None) -> None:
         if not source or len(source) > MAX_URL_LENGTH or len(self.media) >= _MAX_CANDIDATES:
             return
         try:
@@ -141,6 +147,9 @@ class _PageParser(HTMLParser):
             return
         if scheme in {"http", "https"} and len(url) <= MAX_URL_LENGTH:
             content_type = content_type[:100] if content_type else None
+            title = (title.strip()[:500] if title else "") or None
             current = self.media.get(url)
-            if current is None or (current.content_type is None and content_type):
-                self.media[url] = MediaCandidate(url, content_type)
+            if current is not None:
+                content_type = current.content_type or content_type
+                title = current.title or title
+            self.media[url] = MediaCandidate(url, content_type, title)

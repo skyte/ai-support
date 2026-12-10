@@ -20,9 +20,14 @@ class WindowTests(unittest.TestCase):
             cls.app = QApplication([])
 
     def setUp(self):
+        from PySide6.QtCore import QSettings
         from ai_support.video_downloader.window import DownloaderWindow
 
-        self.window = DownloaderWindow()
+        config = TemporaryDirectory()
+        self.addCleanup(config.cleanup)
+        self.settings_path = str(Path(config.name) / "settings.ini")
+        self.settings = QSettings(self.settings_path, QSettings.Format.IniFormat)
+        self.window = DownloaderWindow(settings=self.settings)
         self.window.show()
         self.addCleanup(self.window.close)
 
@@ -74,6 +79,55 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertEqual(self.window._status.text(), "Video saved.")
             self.assertEqual(destination.read_bytes(), video)
             self.assertEqual(list(fixture.glob(".ai-support-*")), [])
+
+    def test_persists_download_folder_and_speed_limit(self):
+        from PySide6.QtCore import QSettings
+        from ai_support.video_downloader.window import DownloaderWindow
+
+        with TemporaryDirectory() as directory:
+            with patch("ai_support.video_downloader.window.QFileDialog.getExistingDirectory", return_value=directory):
+                self.window._browse.click()
+            self.window._speed_limit.setValue(2.4)
+            self.settings.sync()
+            reopened = DownloaderWindow(QSettings(self.settings_path, QSettings.Format.IniFormat))
+            self.assertEqual(Path(reopened._folder.text()), Path(directory))
+            self.assertEqual(reopened._speed_limit.value(), 2.4)
+            reopened.close()
+
+    def test_suggests_filename_and_reports_progress_with_a_speed_limit(self):
+        video = b"\x00\x00\x00\x18ftypisom" + b"x" * 160_000
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self._configure_worker(folder, {
+                "/": ("text/html", b'<title>Weekend clip</title><video src="http://media.example/video.mp4"></video>'),
+                "/video.mp4": ("video/mp4", video),
+            })
+            self.window._folder.setText(directory)
+            self.window._speed_limit.setValue(0.10)
+            self.window._url.setText("http://page.example/")
+            self.window._inspect.click()
+            self._wait_until_idle()
+            self.assertIn("Weekend clip", self.window._media.itemText(0))
+            self.assertIn("160.0 KB", self.window._media.itemText(0))
+            destination = folder / "Weekend clip.mp4"
+            started = monotonic()
+            with patch(
+                "ai_support.video_downloader.window.QFileDialog.getSaveFileName",
+                return_value=(str(destination), ""),
+            ) as dialog:
+                self.window._download.click()
+                self.assertEqual(Path(dialog.call_args.args[2]), destination)
+            saw_eta = False
+            deadline = started + 10
+            while self.window._job is not None and monotonic() < deadline:
+                self.app.processEvents()
+                if self.window._progress.value() > 0 and "left" in self.window._status.text():
+                    saw_eta = True
+                sleep(0.01)
+            self.assertTrue(saw_eta, self.window._status.text())
+            self.assertIsNone(self.window._job, self.window._status.text())
+            self.assertGreaterEqual(monotonic() - started, len(video) / 100_000)
+            self.assertEqual(destination.read_bytes(), video)
 
     @unittest.skipUnless(find_spec("certifi"), "video-downloader CA bundle is required")
     def test_prefers_fallback_mp4_for_the_site(self):
@@ -192,6 +246,10 @@ routes = {routes!r}
 class RoutedSocket(FixtureSocket):
     def makefile(self, mode):
         path = self.request.split(b" ", 2)[1].decode("ascii")
+        if path not in routes:
+            self.response.write(response_bytes({{}}, status="404 Not Found"))
+            self.response.seek(0)
+            return super().makefile(mode)
         kind, body = routes[path]
         headers = {{"Content-Type": kind}}
         status = "200 OK"

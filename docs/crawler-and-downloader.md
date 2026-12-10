@@ -24,6 +24,8 @@ For HLS, the downloader tries self-contained variants in bandwidth order and ret
 
 The downloader limits source and output to 1 GiB each and accepts up to 8,192 HLS segments. It fetches playlists and segments through the public HTTP transport and requires valid TLS for HTTPS resources. It publishes only a completed staging file and needs hard-link support on the destination filesystem to prevent overwrites.
 
+The desktop tool remembers the default download folder and the optional aggregate speed limit. It displays the media name and size when discoverable, suggests a filesystem-safe name, and shows progress and estimated time remaining based on bytes or HLS segments. HLS sizes derived from playlist bitrate are estimates.
+
 For BDSMShip video pages, the downloader reads the site's public fallback player frame and places its direct MP4 first. The CDN serves these MP4 files as `application/octet-stream` with `.vid` paths. The downloader fetches up to three byte ranges at a time, verifies the same strong ETag and requested offsets on every response, and retries interrupted ranges. Those requests use certifi's Mozilla CA bundle with certificate and hostname verification.
 
 Run the local fixture tests with `python -m unittest discover -s tests`. Install the `video-downloader` extra to include the desktop and HLS checks.

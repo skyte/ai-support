@@ -2,16 +2,20 @@
 
 from dataclasses import dataclass
 import json
+from math import ceil
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QProcess, QTimer, Qt
+from PySide6.QtCore import QProcess, QSettings, QStandardPaths, QTimer, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QProgressBar,
@@ -22,24 +26,27 @@ from PySide6.QtWidgets import (
 
 from ai_support.crawler.public_http import MAX_URL_LENGTH
 
-from .download import DOWNLOAD_SECONDS
+from .download import download_timeout
+from .transfer import MAX_RATE, MB_BYTES
 
 
 @dataclass
 class _Job:
-    command: dict[str, str]
+    command: dict[str, str | int]
     directory: TemporaryDirectory[str] | None = None
     destination: Path | None = None
     stopped_message: str | None = None
 
 
 class DownloaderWindow(QWidget):
-    def __init__(self) -> None:
+    def __init__(self, settings: QSettings | None = None) -> None:
         super().__init__()
         self.setWindowTitle("Video Downloader")
-        self.resize(520, 270)
+        self.resize(640, 350)
         self._job: _Job | None = None
         self._closing = False
+        self._settings = settings if settings is not None else QSettings("AI Support", "Video Downloader")
+        self._progress_output = b""
 
         self._url = QLineEdit()
         self._url.setMaxLength(MAX_URL_LENGTH + 1)
@@ -47,6 +54,7 @@ class DownloaderWindow(QWidget):
         url_label.setBuddy(self._url)
         self._inspect = QPushButton("Find videos")
         self._media = QComboBox()
+        self._media.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         media_label = QLabel("&Video source")
         media_label.setBuddy(self._media)
         self._download = QPushButton("Save video")
@@ -58,15 +66,32 @@ class DownloaderWindow(QWidget):
         self._status.setTextFormat(Qt.TextFormat.PlainText)
         self._status.setWordWrap(True)
 
+        self._folder = QLineEdit(str(self._default_folder()))
+        self._folder.setReadOnly(True)
+        self._browse = QPushButton("Browse…")
+        folder_row = QHBoxLayout()
+        folder_row.addWidget(self._folder)
+        folder_row.addWidget(self._browse)
+        self._speed_limit = QDoubleSpinBox()
+        self._speed_limit.setRange(0, MAX_RATE / MB_BYTES)
+        self._speed_limit.setDecimals(2)
+        self._speed_limit.setSingleStep(0.1)
+        self._speed_limit.setSuffix(" MB/s")
+        self._speed_limit.setSpecialValueText("Unlimited")
+        self._speed_limit.setValue(self._settings.value("speed_limit_mb", 0.0, type=float))
+        preferences = QFormLayout()
+        preferences.addRow("&Download folder", folder_row)
+        preferences.addRow("&Speed limit", self._speed_limit)
+
         layout = QVBoxLayout(self)
-        for widget in (
-            url_label, self._url, self._inspect, media_label, self._media,
-            self._download, self._cancel, self._progress, self._status,
-        ):
+        for widget in (url_label, self._url, self._inspect, media_label, self._media):
+            layout.addWidget(widget)
+        layout.addLayout(preferences)
+        for widget in (self._download, self._cancel, self._progress, self._status):
             layout.addWidget(widget)
 
         self._process = QProcess(self)
-        self._process.setStandardErrorFile(QProcess.nullDevice())
+        self._process.readyReadStandardError.connect(self._read_progress)
         self._process.started.connect(self._send_command)
         self._process.finished.connect(self._job_finished)
         self._process.errorOccurred.connect(self._process_error)
@@ -76,20 +101,42 @@ class DownloaderWindow(QWidget):
         self._url.textChanged.connect(self._url_changed)
         self._url.returnPressed.connect(self._find_videos)
         self._inspect.clicked.connect(self._find_videos)
+        self._media.currentIndexChanged.connect(self._show_source_tooltip)
         self._download.clicked.connect(self._save_video)
+        self._browse.clicked.connect(self._choose_folder)
+        self._speed_limit.valueChanged.connect(lambda value: self._settings.setValue("speed_limit_mb", value))
         self._cancel.clicked.connect(lambda: self._stop_job("Cancelled."))
         self._set_busy(False)
+
+    def _default_folder(self) -> Path:
+        saved = self._settings.value("download_folder", "", type=str)
+        if saved and Path(saved).is_dir():
+            return Path(saved)
+        default = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
+        return Path(default) if default and Path(default).is_dir() else Path.home()
+
+    def _choose_folder(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Default download folder", self._folder.text())
+        if path:
+            self._folder.setText(path)
+            self._settings.setValue("download_folder", path)
 
     def _url_changed(self) -> None:
         self._media.clear()
         self._status.clear()
         self._set_busy(self._job is not None)
 
+    def _show_source_tooltip(self, index: int) -> None:
+        tooltip = self._media.itemData(index, Qt.ItemDataRole.ToolTipRole) if index >= 0 else None
+        self._media.setToolTip(tooltip or "")
+
     def _set_busy(self, busy: bool) -> None:
         self._url.setEnabled(not busy)
         self._inspect.setEnabled(not busy and bool(self._url.text().strip()))
         self._media.setEnabled(not busy and self._media.count() > 0)
         self._download.setEnabled(self._media.isEnabled())
+        self._browse.setEnabled(not busy)
+        self._speed_limit.setEnabled(not busy)
         self._cancel.setEnabled(busy)
         self._progress.setVisible(busy)
 
@@ -98,14 +145,15 @@ class DownloaderWindow(QWidget):
         if self._job is not None or not url:
             return
         self._media.clear()
-        self._start_job(_Job({"action": "inspect", "url": url}), 35, "Looking for videos…")
+        self._start_job(_Job({"action": "inspect", "url": url}), 55, "Looking for videos…")
 
     def _save_video(self) -> None:
         candidate = self._media.currentData()
         if self._job is not None or candidate is None:
             return
+        suggested_path = Path(self._folder.text()) / candidate["filename"]
         filename, _ = QFileDialog.getSaveFileName(
-            self, "Save video", f"video{candidate['extension']}", "Video (*.mp4 *.webm)",
+            self, "Save video", str(suggested_path), "Video (*.mp4 *.webm)",
             options=QFileDialog.Option.DontConfirmOverwrite,
         )
         if not filename:
@@ -123,16 +171,20 @@ class DownloaderWindow(QWidget):
         except OSError:
             self._status.setText("Could not create a staging directory at that destination.")
             return
+        rate_limit = round(self._speed_limit.value() * MB_BYTES)
         command = {
             "action": "download",
             "url": candidate["url"],
             "stage": str(Path(directory.name) / "media"),
             "extension": destination.suffix.lower(),
+            "rate_limit": rate_limit,
         }
-        self._start_job(_Job(command, directory, destination), DOWNLOAD_SECONDS, "Downloading…")
+        self._start_job(_Job(command, directory, destination), download_timeout(rate_limit), "Downloading…")
 
     def _start_job(self, job: _Job, seconds: int, message: str) -> None:
         self._job = job
+        self._progress_output = b""
+        self._progress.setRange(0, 0)
         self._set_busy(True)
         self._status.setText(message)
         self._timer.start(seconds * 1000)
@@ -157,6 +209,45 @@ class DownloaderWindow(QWidget):
         if error == QProcess.ProcessError.FailedToStart:
             self._complete("Could not start the desktop worker.")
 
+    def _read_progress(self) -> None:
+        data = self._progress_output + bytes(self._process.readAllStandardError())
+        *lines, pending = data.split(b"\n")
+        self._progress_output = pending if len(pending) <= 1024 else b""
+        if self._job is None or self._job.stopped_message is not None:
+            return
+        for line in lines:
+            if line.startswith(b"progress ") and len(line) <= 1024:
+                try:
+                    self._show_progress(json.loads(line.removeprefix(b"progress ")))
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    continue
+
+    def _show_progress(self, progress: dict) -> None:
+        if progress["processing"]:
+            self._progress.setRange(0, 0)
+            self._status.setText("Preparing the MP4…")
+            return
+        fraction = progress["fraction"]
+        if fraction is None:
+            self._progress.setRange(0, 0)
+        else:
+            self._progress.setRange(0, 1000)
+            self._progress.setValue(min(999, int(fraction * 1000)))
+        amount = _format_size(progress["received"])
+        if progress["total_bytes"]:
+            amount += f" / {_format_size(progress['total_bytes'])}"
+        details = [amount]
+        if progress["rate"] > 0:
+            details.append(f"{progress['rate'] / MB_BYTES:.2f} MB/s")
+        if progress["eta_seconds"] is not None:
+            minutes, seconds = divmod(ceil(progress["eta_seconds"]), 60)
+            hours, minutes = divmod(minutes, 60)
+            eta = f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+            details.append(f"About {eta} left")
+        elif fraction is None and progress["received"]:
+            details.append("Time remaining unknown")
+        self._status.setText(" · ".join(details))
+
     def _job_finished(self, exit_code: int, exit_status: QProcess.ExitStatus) -> None:
         output = bytes(self._process.readAllStandardOutput())
         job = self._job
@@ -174,14 +265,22 @@ class DownloaderWindow(QWidget):
                 message = result["error"]
             elif job.destination is not None and result["downloaded"] is True:
                 # Atomic publication fails if a file appeared after the dialog.
-                job.destination.hardlink_to(job.command["stage"])
+                job.destination.hardlink_to(str(job.command["stage"]))
                 message = "Video saved."
             else:
                 for index, candidate in enumerate(result["media"], start=1):
                     host = urlsplit(candidate["url"]).hostname
                     format_label = "HLS → MP4" if candidate["hls"] else candidate["extension"]
-                    label = f"Video {index} ({format_label}) · {host}"
+                    size = _format_size(candidate["size"]) if candidate["size"] is not None else "Size unknown"
+                    if candidate["estimated_size"]:
+                        size = f"~{size}"
+                    name = candidate["name"]
+                    if name == "Video":
+                        name = f"Video {index}"
+                    label = f"{size} · {format_label} · {name} · {host}"
                     self._media.addItem(label, candidate)
+                    self._media.setItemData(self._media.count() - 1, label, Qt.ItemDataRole.ToolTipRole)
+                self._show_source_tooltip(self._media.currentIndex())
                 if result.get("fallback_error"):
                     message = result["fallback_error"]
                 elif self._media.count():
@@ -218,3 +317,11 @@ class DownloaderWindow(QWidget):
         event.ignore()
         self._closing = True
         self._stop_job("Cancelled.")
+
+
+def _format_size(byte_count: int) -> str:
+    if byte_count >= MB_BYTES:
+        return f"{byte_count / MB_BYTES:,.1f} MB"
+    if byte_count >= 1000:
+        return f"{byte_count / 1000:,.1f} KB"
+    return f"{byte_count:,} B"
