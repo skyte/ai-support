@@ -11,7 +11,7 @@ from ai_support.crawler import CrawlError, DestinationBlocked, MediaCandidate
 from ai_support.crawler.public_http import ByteRange, HttpStatusError, content_length
 
 from .download import DownloadError, suggested_extension
-from .http import open_download_url
+from .http import media_opener
 from .player_frame import is_player_media
 
 _MEDIA_SUFFIXES = {".mp4", ".webm", ".m3u8", ".vid", ".mov", ".m4v"}
@@ -21,26 +21,30 @@ _RESERVED = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])", re.
 
 def describe_media(
     candidates: list[MediaCandidate], page_title: str, *, deadline: float | None = None,
+    referers: dict[str, str] | None = None,
 ) -> list[dict]:
     sources = [(candidate, extension) for candidate in candidates if (extension := suggested_extension(candidate))]
     deadline = min(deadline, monotonic() + 8) if deadline is not None else monotonic() + 8
     with ThreadPoolExecutor(max_workers=4) as pool:
-        return list(pool.map(lambda source: _describe(*source, page_title, deadline), sources))
+        return list(pool.map(
+            lambda source: _describe(*source, page_title, deadline, (referers or {}).get(source[0].url)), sources,
+        ))
 
 
-def _describe(candidate: MediaCandidate, extension: str, page_title: str, deadline: float) -> dict:
+def _describe(candidate: MediaCandidate, extension: str, page_title: str, deadline: float, referer: str | None) -> dict:
     size = None
     estimated = False
     header_name = None
     error = None
+    open_url = media_opener(candidate.url, referer)
     try:
         if candidate.is_hls:
             from .hls import estimate_size
 
-            size = estimate_size(candidate.url, deadline)
+            size = estimate_size(candidate.url, deadline, open_url)
             estimated = size is not None
         else:
-            size, header_name = _probe_file(candidate.url, deadline, extension)
+            size, header_name = _probe_file(candidate.url, deadline, extension, open_url)
     except (CrawlError, DownloadError, OSError, ArithmeticError, ValueError) as failure:
         error = failure
 
@@ -61,14 +65,14 @@ def _describe(candidate: MediaCandidate, extension: str, page_title: str, deadli
     }
 
 
-def _probe_file(url: str, deadline: float, extension: str) -> tuple[int | None, str | None]:
+def _probe_file(url: str, deadline: float, extension: str, open_url) -> tuple[int | None, str | None]:
     def headers(response):
         if response.headers.get_content_type() != f"video/{extension[1:]}" and not is_player_media(url):
             raise DownloadError("The source did not return supported video.")
         return content_length(response), response.headers.get_filename()
 
     try:
-        with open_download_url(url, deadline=deadline, head=True) as (_, response):
+        with open_url(url, deadline=deadline, head=True) as (_, response):
             size, name = headers(response)
     except DestinationBlocked:
         raise
@@ -76,12 +80,12 @@ def _probe_file(url: str, deadline: float, extension: str) -> tuple[int | None, 
         if isinstance(error, HttpStatusError) and error.status in (401, 403, 407):
             raise
         # Some media hosts only expose metadata on GET. Close after reading the headers.
-        with open_download_url(url, deadline=deadline) as (_, response):
+        with open_url(url, deadline=deadline) as (_, response):
             size, name = headers(response)
     if size:
         return size, name
     try:
-        with open_download_url(url, deadline=deadline, byte_range=ByteRange(0, 0)) as (_, response):
+        with open_url(url, deadline=deadline, byte_range=ByteRange(0, 0)) as (_, response):
             result = re.fullmatch(r"bytes 0-0/([1-9][0-9]{0,17})", response.headers.get("Content-Range", ""))
             return (int(result[1]) if result else None), response.headers.get_filename() or name
     except CrawlError:

@@ -59,6 +59,21 @@ class ExtractorTests(unittest.TestCase):
         self.assertIn("/clip.mp4", self.requests)
         self.assertEqual(self.stage.read_bytes(), self.video)
 
+    def test_generic_engine_extracts_one_html5_embed(self):
+        from ai_support.video_downloader.sources import _extract_with_proxy
+        from ai_support.video_downloader.ytdlp_source import _ProtectedDL, YoutubeDL
+
+        self.routes["/watch"] = (200, {"Content-Type": "text/html"}, b'<video src="/clip.mp4"></video>')
+        with (
+            self._network(),
+            patch.object(_ProtectedDL, "add_default_info_extractors", YoutubeDL.add_default_info_extractors),
+            HttpsProxy(deadline=self.deadline, max_bytes=1024**2) as proxy,
+        ):
+            rows = _extract_with_proxy(PAGE, PAGE, self.deadline, proxy)
+            self.assertEqual(len(rows), 1)
+            self._save(Source.from_command(rows[0]["recipe"]))
+        self.assertEqual(self.stage.read_bytes(), self.video)
+
     def test_dash_fragments_download_and_mux_every_track(self):
         formats = self._split_tracks()
         self._page(formats)

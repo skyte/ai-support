@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPDefaultErrorHandler, HTTPErrorProcessor, OpenerDirector, ProxyHandler
+from weakref import WeakSet
 
 import m3u8
 from yt_dlp import YoutubeDL
@@ -84,6 +85,7 @@ class _RequiredProxy(ProxyHandler):
     def proxy_open(self, request, _proxy, _scheme):
         _require_https(request.full_url)
         request.remove_header("Proxy-Authorization")
+        request.remove_header("Ytdl-socks-proxy")
         # urllib's normal handler consults the process and system bypass lists.
         request.add_unredirected_header("Proxy-Authorization", self._proxy.authorization)
         request.set_proxy(f"127.0.0.1:{self._proxy.address[1]}", "http")
@@ -123,6 +125,7 @@ class _ProtectedDL(YoutubeDL):
     def __init__(self, proxy: HttpsProxy, deadline: float):
         self._proxy = proxy
         self._deadline = deadline
+        self._responses = WeakSet()
         self.transfer_url: str | None = None
         super().__init__({
             "logger": _Logger(), "quiet": True, "noprogress": True, "cachedir": False,
@@ -134,6 +137,14 @@ class _ProtectedDL(YoutubeDL):
             "skip_unavailable_fragments": False, "concurrent_fragment_downloads": 1, "continuedl": True,
             "updatetime": False, "buffersize": 64 * 1024, "noresizebuffer": True,
         }, auto_init="no_verbose_header")
+
+    def close(self):
+        # Some extractors only read headers, and native fragment retries retain HTTP errors.
+        try:
+            for response in list(self._responses):
+                response.close()
+        finally:
+            super().close()
 
     def build_request_director(self, handlers, preferences=None):
         return super().build_request_director([lambda **options: _ProtectedUrllibRH(self._proxy, **options)])
@@ -151,13 +162,14 @@ class _ProtectedDL(YoutubeDL):
         _require_https(url)
         denied_before = self._proxy.denials
         try:
-            return super().urlopen(req)
+            response = super().urlopen(req)
+            self._responses.add(response)
+            return response
         except HTTPError as error:
-            if self.transfer_url is not None and (
-                error.status in (401, 403, 407) or url == self.transfer_url and error.status in (404, 410)
-            ):
+            if error.status in (401, 403, 407) or url == self.transfer_url and error.status in (404, 410):
                 error.response.close()
                 raise HttpStatusError(error.status, f"The video server returned HTTP {error.status}.") from None
+            self._responses.add(error.response)
             raise
         except RequestError:
             self._proxy.check_budget()
@@ -177,12 +189,12 @@ def _one_video(engine: _ProtectedDL, url: str) -> dict | None:
     key = None
     for _ in range(5):
         info = engine.extract_info(url, download=False, ie_key=key, process=False)
-        while isinstance(info, dict) and info.get("_type") in ("playlist", "multi_video"):
+        if isinstance(info, dict) and info.get("_type") in ("playlist", "multi_video"):
             entries = list(islice(info.get("entries") or (), 2))
-            if len(entries) != 1:
+            if len(entries) != 1 or not isinstance(entries[0], dict):
                 return None
-            info = entries[0]
-            if isinstance(info, dict) and info.get("_type") in ("playlist", "multi_video"):
+            info = {"extractor_key": info.get("extractor_key"), **entries[0]}
+            if info.get("_type") in ("playlist", "multi_video"):
                 return None
         if not isinstance(info, dict) or info.get("is_live") or info.get("live_status") in _LIVE_STATES:
             return None
@@ -206,6 +218,8 @@ def _format(fmt: dict, info: dict) -> dict | None:
     try:
         _require_https(fmt["url"])
         protocol = fmt.get("protocol") or urlsplit(fmt["url"]).scheme
+        if protocol == "http":
+            protocol = "https"
         if protocol not in _PROTOCOLS or fmt.get("has_drm") or fmt.get("is_live") or fmt.get("hls_aes"):
             return None
         if any(fmt.get(field) or info.get(field) for field in ("section_start", "section_end", "request_data")):
@@ -248,7 +262,7 @@ def _compatible(fmt: dict, extension: str) -> bool:
 def _identity(fmt: dict, extractor: str) -> str:
     fields = ("format_id", "protocol", "vcodec", "acodec", "height", "width", "fps", "language", "abr", "ext")
     values = tuple(fmt.get(field) for field in fields)
-    if extractor == "Generic":
+    if extractor in ("Generic", "HTML5MediaEmbed"):
         values += (fmt["url"],)
     return sha256(repr(values).encode("utf-8")).hexdigest()
 
@@ -258,6 +272,8 @@ def _number(value: object) -> float | int:
 
 
 def _renditions(info: dict) -> list[Rendition]:
+    if info.get("has_drm"):
+        return []
     extractor, video_id = info.get("extractor_key"), info.get("id")
     if not all(
         isinstance(value, str) and 1 <= len(value) <= 160 and value.isprintable()
@@ -359,6 +375,7 @@ def save(
             selected = next((item for item in choices if item.identity == identity and item.extension == extension), None)
             if selected is None:
                 raise DownloadError("The selected video could not be matched. Find videos again before saving.")
+            proxy.pace_media()
             _download(engine, selected, stage, Path(work), deadline, transfer)
             proxy.check_budget()
     except (YoutubeDLError, RequestError):

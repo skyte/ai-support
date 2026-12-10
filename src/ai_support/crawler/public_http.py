@@ -178,9 +178,15 @@ class _PinnedConnection(HTTPConnection):
 @contextmanager
 def open_public_url(
     url: str, *, deadline: float, ca_file: str | None = None, byte_range: ByteRange | None = None,
-    head: bool = False, verify_tls: bool = True,
+    head: bool = False, verify_tls: bool = True, referer: str | None = None,
 ) -> Iterator[tuple[str, HTTPResponse]]:
-    initial_host = _parse_target(url).host if ca_file is not None or byte_range is not None else None
+    initial = _parse_target(url) if ca_file is not None or byte_range is not None or referer is not None else None
+    initial_host = initial.host if initial is not None else None
+    if referer is not None:
+        referrer = _parse_target(referer)
+        if not referrer.tls or referrer.resource != "/":
+            raise DestinationBlocked("The video referrer must be an HTTPS origin.")
+        referer = referrer.url
     for hop in range(_MAX_REDIRECTS + 1):
         remaining(deadline)
         target = _parse_target(url)
@@ -197,6 +203,8 @@ def open_public_url(
                     "Accept-Encoding": "identity",
                     "User-Agent": "AI-Support/0.1",
                 }
+                if referer is not None and target.tls and target.host == initial_host:
+                    headers["Referer"] = referer
                 if byte_range is not None:
                     headers["Range"] = f"bytes={byte_range.start}-{byte_range.end}"
                     if byte_range.etag is not None and target.host == initial_host:

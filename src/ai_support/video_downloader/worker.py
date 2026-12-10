@@ -24,10 +24,13 @@ def run_worker() -> int:
         command = json.loads(payload)
         if not isinstance(command, dict):
             raise ValueError("Invalid worker command")
+        browser = command.get("browser", False)
+        if type(browser) is not bool:
+            raise ValueError("Invalid browser capability")
         if command["action"] == "inspect":
             url = command["url"]
             validate_url(url)
-            result = inspect_sources(url, started + INSPECT_SECONDS)
+            result = inspect_sources(url, started + INSPECT_SECONDS, browser=browser)
         elif command["action"] == "download":
             transfer = Transfer(command.get("rate_limit", 0), _report_progress)
             source = Source.from_command(command["source"])
@@ -37,7 +40,7 @@ def run_worker() -> int:
             deadline = started + download_timeout(transfer.limit)
             save_source(
                 source, stage, command["extension"], transfer=transfer,
-                deadline=deadline,
+                deadline=deadline, browser=browser,
             )
             if source.strategy != "yt-dlp":
                 from .mux import validate_stage

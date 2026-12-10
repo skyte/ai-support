@@ -45,6 +45,7 @@ def download_player_mp4(url: str, stage: Path, *, deadline: float, max_bytes: in
 
 def resume_direct_video(
     url: str, stage: Path, *, length: str, etag: str, deadline: float, max_bytes: int, transfer: Transfer,
+    open_url=open_download_url,
 ) -> bool:
     if not re.fullmatch(r"[0-9]{1,18}", length) or not _STRONG_ETAG.fullmatch(etag):
         return False
@@ -53,7 +54,7 @@ def resume_direct_video(
     if not 12 <= offset < size <= max_bytes:
         return False
     try:
-        _fill_ranges(stage, offset, _Representation(url, size, etag), deadline, max_bytes, transfer)
+        _fill_ranges(stage, offset, _Representation(url, size, etag), deadline, max_bytes, transfer, open_url)
     except RangeUnavailable:
         return False
     return True
@@ -61,7 +62,7 @@ def resume_direct_video(
 
 def _fill_ranges(
     stage: Path, next_offset: int, version: _Representation, deadline: float, max_bytes: int,
-    transfer: Transfer,
+    transfer: Transfer, open_url=open_download_url,
 ) -> None:
     def fetch_block(start: int) -> None:
         end = min(start + _BLOCK_BYTES, version.size) - 1
@@ -69,6 +70,7 @@ def _fill_ranges(
         with stage.open("r+b") as output:
             _copy_range(
                 version.url, ByteRange(start, end, version.etag), output, deadline, max_bytes, transfer, version,
+                open_url,
             )
 
     offsets = range(next_offset, version.size, _BLOCK_BYTES)
@@ -97,12 +99,12 @@ def _fill_ranges(
 
 def _copy_range(
     url: str, requested: ByteRange, file: BinaryIO, deadline: float, max_bytes: int, transfer: Transfer,
-    previous: _Representation | None = None,
+    previous: _Representation | None = None, open_url=open_download_url,
 ) -> _Representation:
     for attempt in range(_MAX_ATTEMPTS):
         written = 0
         try:
-            with open_download_url(url, deadline=deadline, byte_range=requested) as (final_url, response):
+            with open_url(url, deadline=deadline, byte_range=requested) as (final_url, response):
                 match = _CONTENT_RANGE.fullmatch(response.headers.get("Content-Range", ""))
                 etag = response.headers.get("ETag", "")
                 if match is None or not _STRONG_ETAG.fullmatch(etag):

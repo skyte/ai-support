@@ -27,10 +27,11 @@ _MAX_SEGMENT_ATTEMPTS = 3
 
 def download_hls(
     url: str, response: HTTPResponse, stage: Path, *, deadline: float, max_bytes: int, transfer: Transfer,
+    open_url=open_download_url,
 ) -> None:
     playlist = _read_playlist(url, response, deadline)
     if playlist.is_variant:
-        url, playlist, init_uri, _ = _load_variant(url, playlist, deadline)
+        url, playlist, init_uri, _ = _load_variant(url, playlist, deadline, open_url)
     else:
         init_uri = _validate_media(playlist)
 
@@ -40,7 +41,7 @@ def download_hls(
             resources.insert(0, init_uri)
         transfer.start_segments(len(resources))
         for uri in resources:
-            _append_segment(_media_url(url, uri), source, deadline, max_bytes, transfer)
+            _append_segment(_media_url(url, uri), source, deadline, max_bytes, transfer, open_url)
             transfer.segment_finished()
         source.seek(0)
         prefix = source.read(377)
@@ -66,7 +67,7 @@ def _read_playlist(url: str, response: HTTPResponse, deadline: float) -> M3U8:
         raise DownloadError("The server did not return a valid HLS playlist.") from None
 
 
-def _load_variant(url: str, playlist: M3U8, deadline: float) -> tuple[str, M3U8, str | None, int | None]:
+def _load_variant(url: str, playlist: M3U8, deadline: float, open_url) -> tuple[str, M3U8, str | None, int | None]:
     if any(key.method != "NONE" for key in playlist.session_keys):
         raise DownloadError("Encrypted HLS streams are unsupported.")
     external_groups = {(track.type, track.group_id) for track in playlist.media if track.uri}
@@ -80,7 +81,7 @@ def _load_variant(url: str, playlist: M3U8, deadline: float) -> tuple[str, M3U8,
     for variant in variants[:_MAX_VARIANTS]:
         variant_url = _media_url(url, variant.uri)
         try:
-            with open_download_url(variant_url, deadline=deadline) as (final_url, response):
+            with open_url(variant_url, deadline=deadline) as (final_url, response):
                 media = _read_playlist(final_url, response, deadline)
             bitrate = variant.stream_info.average_bandwidth or variant.stream_info.bandwidth
             return final_url, media, _validate_media(media), bitrate
@@ -95,21 +96,21 @@ def _load_variant(url: str, playlist: M3U8, deadline: float) -> tuple[str, M3U8,
     raise failure
 
 
-def estimate_size(url: str, deadline: float) -> int | None:
-    with open_download_url(url, deadline=deadline) as (final_url, response):
+def estimate_size(url: str, deadline: float, open_url=open_download_url) -> int | None:
+    with open_url(url, deadline=deadline) as (final_url, response):
         playlist = _read_playlist(final_url, response, deadline)
     if not playlist.is_variant:
         _validate_media(playlist)
         return None
-    _, media, _, bitrate = _load_variant(final_url, playlist, deadline)
+    _, media, _, bitrate = _load_variant(final_url, playlist, deadline, open_url)
     return int(sum(segment.duration for segment in media.segments) * bitrate / 8) if bitrate else None
 
 
-def _append_segment(url: str, source: BinaryIO, deadline: float, max_bytes: int, transfer: Transfer) -> None:
+def _append_segment(url: str, source: BinaryIO, deadline: float, max_bytes: int, transfer: Transfer, open_url) -> None:
     offset = source.tell()
     for attempt in range(_MAX_SEGMENT_ATTEMPTS):
         try:
-            with open_download_url(url, deadline=deadline) as (_, response):
+            with open_url(url, deadline=deadline) as (_, response):
                 for chunk in transfer.chunks(response, max_bytes=max_bytes - offset, deadline=deadline):
                     transfer.advance(source.write(chunk))
                 if source.tell() == offset:
@@ -164,15 +165,15 @@ def _remux_to_mp4(source: BinaryIO, input_format: str, stage: Path, deadline: fl
             with LimitedFile(stage, max_bytes, deadline) as file:
                 with av.open(file, mode="w", format="mp4", io_open=deny_additional_input) as output:
                     outputs = {stream.index: output.add_stream_from_template(stream) for stream in streams}
-                    wrote_video = False
+                    written = set()
                     for packet in media.demux(*streams):
                         remaining(deadline)
                         if packet.dts is None:
                             continue
-                        wrote_video |= packet.stream_index == video[0].index
+                        written.add(packet.stream_index)
                         packet.stream = outputs[packet.stream_index]
                         output.mux(packet)
-                    if not wrote_video:
-                        raise DownloadError("The HLS stream contains no video packets.")
+                    if written != outputs.keys():
+                        raise DownloadError("The HLS stream is missing packets for a selected track.")
     except av.FFmpegError:
         raise DownloadError("FFmpeg could not save the HLS stream as MP4.") from None

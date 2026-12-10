@@ -39,6 +39,7 @@ class HttpsProxy:
         self._deadline = deadline
         self._max_bytes = max_bytes
         self._transfer = transfer
+        self._pace_media = False
         self._dial = dial
         self._stop = Event()
         self._lock = Lock()
@@ -90,6 +91,9 @@ class HttpsProxy:
             "password": self._password,
             "bypass": "<-loopback>",
         }
+
+    def pace_media(self) -> None:
+        self._pace_media = True
 
     @property
     def denials(self) -> int:
@@ -225,7 +229,7 @@ class HttpsProxy:
             self._received += len(data)
             self._exhausted |= self._received > self._max_bytes
         self.check_budget()
-        if downstream and self._transfer is not None:
+        if downstream and self._pace_media and self._transfer is not None:
             self._transfer.pace(len(data), self._deadline, self._stop)
         target.settimeout(min(_IDLE_SECONDS, remaining(self._deadline)))
         target.sendall(data)

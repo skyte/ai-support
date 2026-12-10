@@ -9,6 +9,8 @@ from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 
+from ai_support.video_downloader.job_process import WINDOWS_BROWSER
+
 
 @unittest.skipUnless(find_spec("PySide6"), "video-downloader extra is required")
 class WindowTests(unittest.TestCase):
@@ -163,6 +165,24 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertGreaterEqual(monotonic() - started, len(video) / 100_000)
             self.assertEqual(destination.read_bytes(), video)
 
+            cancelled = folder / "cancelled.mp4"
+            with patch(
+                "ai_support.video_downloader.window.QFileDialog.getSaveFileName",
+                return_value=(str(cancelled), ""),
+            ):
+                self.window._download.click()
+            partial = Path(self.window._job.command["stage"])
+            deadline = monotonic() + 5
+            while not partial.exists() and monotonic() < deadline:
+                self.app.processEvents()
+                sleep(0.01)
+            self.assertTrue(partial.exists())
+            self.window._cancel.click()
+            self._wait_until_idle()
+            self.assertEqual(self.window._status.text(), "Cancelled.")
+            self.assertFalse(cancelled.exists())
+            self.assertFalse(partial.parent.exists())
+
     def test_prefers_fallback_mp4_for_the_site(self):
         from .test_hls import _video
 
@@ -259,16 +279,105 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertFalse(partial.exists())
             self.assertFalse(job.destination.exists())
 
-    def _wait_until_idle(self):
-        deadline = monotonic() + 10
+    @unittest.skipUnless(WINDOWS_BROWSER and find_spec("playwright"), "Windows x64 and Playwright are required")
+    def test_saves_video_discovered_by_the_real_browser(self):
+        from .test_hls import _video
+        from tls_fixture import tls_fixture
+
+        body = _video("mp4")
+        requested = []
+        expired = False
+
+        def replay(path):
+            nonlocal expired
+            requested.append(path)
+            if path == "/":
+                return (200, {"Content-Type": "text/html"}, b"<title>Dynamic fixture</title>"
+                        b"<script>setTimeout(() => fetch('/stream?from=js'), 200)</script>")
+            if path == "/stream?from=js":
+                if expired:
+                    expired = False
+                    return 410, {}, b""
+                return 200, {"Content-Type": "video/mp4"}, body
+            return None
+
+        with TemporaryDirectory() as directory, tls_fixture(replay) as address:
+            fixture = Path(directory)
+            self._configure_live_worker(fixture, address)
+            self.window._url.setText("https://video.fixture/")
+            self.window._inspect.click()
+            inspection = Path(self.window._job.directory.name)
+            self._wait_until_idle(seconds=20)
+            self.assertEqual(self.window._media.count(), 1, self.window._status.text())
+            self.assertEqual(self.window._media.currentData()["recipe"]["strategy"], "browser")
+            self.assertIn("Dynamic fixture", self.window._media.currentText())
+            self.assertFalse(inspection.exists())
+            expired = True
+            destination = fixture / "result.mp4"
+            with patch(
+                "ai_support.video_downloader.window.QFileDialog.getSaveFileName",
+                return_value=(str(destination), ""),
+            ):
+                self.window._download.click()
+            self._wait_until_idle(seconds=20)
+            self.assertEqual(self.window._status.text(), "Video saved.")
+            self.assertEqual(destination.read_bytes(), body)
+            self.assertGreaterEqual(requested.count("/stream?from=js"), 6)
+            self.assertEqual(list(fixture.glob(".ai-support-*")), [])
+
+    @unittest.skipUnless(WINDOWS_BROWSER and find_spec("playwright"), "Windows x64 and Playwright are required")
+    def test_cancel_timeout_and_close_reap_chromium_before_job_cleanup(self):
+        from tls_fixture import tls_fixture
+
+        def replay(path):
+            if path == "/":
+                return 200, {"Content-Type": "text/html"}, b"<script>window.active = true</script>"
+            return None
+
+        with TemporaryDirectory() as directory, tls_fixture(replay) as address:
+            self._configure_live_worker(Path(directory), address)
+            self.window._url.setText("https://video.fixture/")
+            for action, message in (("cancel", "Cancelled."), ("timeout", "time limit"), ("close", "Cancelled.")):
+                with self.subTest(action=action):
+                    self.window._inspect.click()
+                    job = self.window._job
+                    profile = Path(job.directory.name)
+                    deadline = monotonic() + 10
+                    active = 0
+                    while active < 3 and monotonic() < deadline and self.window._job is job:
+                        self.app.processEvents()
+                        if job.process_tree is not None and self.window._job is job:
+                            active = job.process_tree.active()
+                        sleep(0.02)
+                    self.assertGreaterEqual(active, 3, self.window._status.text())
+                    if action == "cancel":
+                        self.window._cancel.click()
+                    elif action == "timeout":
+                        self.window._timer.start(1)
+                    else:
+                        self.window.close()
+                    self._wait_until_idle()
+                    self.assertIn(message, self.window._status.text())
+                    self.assertFalse(profile.exists())
+                    self.assertIsNone(job.process_tree._handle)
+            self.app.processEvents()
+            self.assertFalse(self.window.isVisible())
+
+    def _configure_live_worker(self, fixture, address):
+        (fixture / "sitecustomize.py").write_text(
+            f"from tls_fixture import mapped_network\nnetwork = mapped_network({address!r})\nnetwork.__enter__()\n",
+            encoding="utf-8",
+        )
+        self._use_fixture_environment(fixture)
+
+    def _wait_until_idle(self, seconds=10):
+        deadline = monotonic() + seconds
         while self.window._job is not None and monotonic() < deadline:
             self.app.processEvents()
             sleep(0.01)
         self.assertIsNone(self.window._job, self.window._status.text())
 
     def _configure_worker(self, fixture, routes):
-        from PySide6.QtCore import QProcessEnvironment
-
         (fixture / "sitecustomize.py").write_text(
             f"""
 import re
@@ -318,6 +427,11 @@ ssl.SSLContext = lambda protocol: FixtureTls()
 """,
             encoding="utf-8",
         )
+        self._use_fixture_environment(fixture)
+
+    def _use_fixture_environment(self, fixture):
+        from PySide6.QtCore import QProcessEnvironment
+
         environment = QProcessEnvironment.systemEnvironment()
         test_path = Path(__file__).resolve().parents[1]
         paths = [str(fixture), str(test_path), environment.value("PYTHONPATH")]

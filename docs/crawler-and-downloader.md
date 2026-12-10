@@ -18,11 +18,19 @@ print(f"Media candidates: {len(page.media)}")
 
 The transport accepts public HTTP(S) URLs on default ports, checks DNS answers and redirects, and connects to a validated address. It bounds HTML to 2 MiB and follows at most five redirects. Time limits are checked around network I/O. Callers needing a hard wall-clock deadline, including during OS DNS resolution, should isolate the call in a worker process.
 
-The desktop downloader streams direct MP4 and WebM responses and remuxes supported HLS to MP4 with FFmpeg through PyAV. Interrupted direct transfers resume using verified byte ranges when the server provides a strong ETag and length. When range resumption is unavailable, the downloader retries the direct transfer once. [PyAV installation](https://pyav.basswood.io/docs/stable/overview/installation.html)
+The desktop downloader streams direct MP4 and WebM responses and remuxes supported HLS to MP4 with FFmpeg through PyAV. Interrupted direct transfers resume using verified byte ranges when the server provides a strong ETag and length. When range resumption is unavailable, the downloader retries the direct transfer once. An expired selected source can be resolved once more when the resolver can identify the same video and rendition. [PyAV installation](https://pyav.basswood.io/docs/stable/overview/installation.html)
 
 The static HLS path tries self-contained variants in bandwidth order and retries interrupted segments separately. It supports finite, unencrypted playlists with MPEG-TS or single-initialization fragmented MP4 segments.
 
 If static inspection finds no usable source, the desktop worker tries yt-dlp 2026.12.06 on HTTPS pages. It supports native MP4 and WebM, selected finite HLS and DASH renditions, and compatible split tracks. The embedded extractor uses an authenticated local proxy that only connects to validated public addresses. Extraction supports sites that work without extra JavaScript runtimes. DRM, sign-in, and live capture are outside this workflow.
+
+On Windows x64, the desktop can use Chromium to observe video requests made during playback when yt-dlp yields no usable source. Install the matched browser after installing the downloader extra.
+
+```sh
+python -m playwright install chromium
+```
+
+Chromium runs in an isolated context through the same job proxy. The downloader replays public MP4, WebM, or supported HLS requests through its own transport. Media that requires browser session state is unsupported. Static and yt-dlp discovery work when Chromium is absent.
 
 The downloader limits source and output to 1 GiB each and accepts up to 8,192 HLS segments. It fetches pages and media through the public HTTP transport with HTTPS certificate and hostname verification disabled. The standalone crawler library defaults to verified TLS. The downloader publishes only a completed staging file and needs hard-link support on the destination filesystem to prevent overwrites.
 
@@ -36,8 +44,8 @@ Run `python -m unittest discover -s tests` for the local fixtures. The desktop a
 
 | Owner | Responsibility |
 | --- | --- |
-| `crawler` | Read the submitted page, extract text, identify media candidates, and own the shared public HTTP transport. Playwright is the planned rendering adapter. |
-| `video_downloader` | Offer available sources, use yt-dlp for site-specific extraction, and assemble compatible tracks locally. |
+| `crawler` | Read the submitted page, extract text, identify media candidates, and own the shared public HTTP transport. |
+| `video_downloader` | Offer available sources, use yt-dlp or Chromium when needed, and assemble compatible tracks locally. |
 | `ai_support.video_downloader.__main__` | Own the downloader's desktop startup and worker dispatch. The UI accepts a URL, shows results, lets the user choose a save destination, and displays progress and cancellation. |
 
 Keep the initial workflow local and scoped to the submitted page and the resources needed to read it. Site-wide traversal, browser-profile import, and bypassing DRM or access controls are outside this baseline. The downloader can resolve a submitted URL directly and use crawler results when needed. The standalone build should share this workflow and include Chromium only if it offers browser-based discovery.
@@ -64,4 +72,4 @@ Keep the initial workflow local and scoped to the submitted page and the resourc
 
 ## Unverified and known gaps
 
-Chromium discovery, platform-specific packaging, and signing are outside the current release. Before dependency upgrades, use upstream release notes and API docs to confirm support and behavior. Validate security and cleanup through the packaged entry point before claiming a supported packaged release.
+Platform-specific packaging and signing are outside the current release. Before dependency upgrades, use upstream release notes and API docs to confirm support and behavior. Validate security and cleanup through the packaged entry point before claiming a supported packaged release.

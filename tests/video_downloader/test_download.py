@@ -81,6 +81,25 @@ class DownloadTests(unittest.TestCase):
         )
         self.assertIn("non-public", json.loads(result.stdout)["error"])
 
+    def test_browser_referrer_stays_on_the_media_origin(self):
+        body = b"\x00\x00\x00\x18ftypisom"
+        initial = FixtureSocket(response_bytes(
+            {"Location": "https://other.example/clip"}, status="302 Found",
+        ))
+        redirected = FixtureSocket(response_bytes({"Content-Type": "video/mp4", "Content-Length": "12"}, body))
+        with (
+            TemporaryDirectory() as work,
+            patch("socket.getaddrinfo", return_value=[resolved_ipv4("93.184.216.34")]),
+            patch("socket.create_connection", side_effect=[initial, redirected]),
+            patch("ssl.SSLContext") as context,
+        ):
+            context.return_value.wrap_socket.side_effect = lambda socket, **options: socket
+            download_to_stage(
+                "https://media.example/clip", Path(work) / "media", ".mp4", referer="https://player.example/",
+            )
+        self.assertIn(b"Referer: https://player.example/\r\n", initial.request)
+        self.assertNotIn(b"Referer", redirected.request)
+
     def _download(self, stage: Path, body: bytes) -> None:
         transport = FixtureSocket(response_bytes(
             {"Content-Type": "video/mp4", "Content-Length": str(len(body))}, body,

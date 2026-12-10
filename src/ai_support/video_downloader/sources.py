@@ -3,6 +3,8 @@
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from time import monotonic
+from types import ModuleType
+from urllib.parse import urlsplit
 
 from ai_support.crawler import CrawlError, DestinationBlocked, MediaCandidate, Page, read_page
 from ai_support.crawler.public_http import HttpStatusError, MAX_URL_LENGTH, remaining
@@ -10,13 +12,16 @@ from ai_support.crawler.public_http import HttpStatusError, MAX_URL_LENGTH, rema
 from . import DownloadError
 from .download import _MAX_VIDEO_BYTES, download_to_stage, suggested_extension
 from .egress import EngineUnavailable, HttpsProxy
+from .job_process import WINDOWS_BROWSER
 from .metadata import describe_media
 from .player_frame import find_player_source, player_media_identity
 from .transfer import Transfer
 
-INSPECT_SECONDS = 65
+INSPECT_SECONDS = 85
 _STATIC_SECONDS = 35
 _EXTRACTOR_SECONDS = 30
+_BROWSER_SECONDS = 20
+_INSPECTION_BYTES = 64 * 1024 * 1024
 _MAX_SOURCES = 25
 _MAX_URL_BYTES = 20 * 1024
 _RENDITIONS = {"mp4": ".mp4", "webm": ".webm", "hls": ".mp4"}
@@ -29,15 +34,20 @@ class Source:
     strategy: str
     rendition: str
     identity: tuple[str, ...] = ()
+    referer: str | None = None
 
     @classmethod
     def from_command(cls, value: object) -> "Source":
-        if not isinstance(value, dict) or set(value) != {"page_url", "url", "strategy", "rendition", "identity"}:
+        fields = {"page_url", "url", "strategy", "rendition", "identity", "referer"}
+        if not isinstance(value, dict) or set(value) != fields:
             raise ValueError("Invalid source recipe")
         for field in ("page_url", "url"):
             validate_url(value[field])
         strategy, rendition = value["strategy"], value["rendition"]
-        if not isinstance(rendition, str) or rendition not in _RENDITIONS or strategy not in ("static", "player", "yt-dlp"):
+        if (
+            not isinstance(rendition, str) or rendition not in _RENDITIONS
+            or strategy not in ("static", "player", "yt-dlp", "browser")
+        ):
             raise ValueError("Invalid source rendition")
         identity = value["identity"]
         if not isinstance(identity, list) or not all(
@@ -48,7 +58,17 @@ class Source:
             raise ValueError("Invalid media identity")
         if strategy == "player" and (rendition != "mp4" or player_media_identity(value["url"]) is None):
             raise ValueError("Invalid player source")
-        return cls(value["page_url"], value["url"], strategy, rendition, tuple(identity))
+        referer = value["referer"]
+        if referer is not None:
+            validate_url(referer)
+            parts = urlsplit(referer)
+            if (
+                strategy != "browser" or len(referer) > 1024 or parts.scheme != "https"
+                or not parts.hostname or parts.path != "/" or parts.query or parts.fragment
+                or parts.username is not None or parts.port not in (None, 443)
+            ):
+                raise ValueError("Invalid media referrer")
+        return cls(value["page_url"], value["url"], strategy, rendition, tuple(identity), referer)
 
     @property
     def extension(self) -> str:
@@ -75,14 +95,16 @@ def validate_url(value: object) -> None:
         raise DestinationBlocked("Enter a valid public HTTP or HTTPS URL.")
 
 
-def inspect_sources(url: str, deadline: float) -> dict:
+def inspect_sources(url: str, deadline: float, *, browser: bool = False) -> dict:
     work_deadline = min(deadline, monotonic() + _STATIC_SECONDS)
     fallback_url = url
     discovered = False
     failure = None
+    title = ""
     try:
         page, candidates, player_error = _read_candidates(url, work_deadline)
         fallback_url = page.url
+        title = page.title
         discovered = bool(candidates)
         supported = _supported_candidates(url, candidates)
         media = describe_media([candidate for _, candidate in supported], page.title, deadline=work_deadline)
@@ -105,12 +127,25 @@ def inspect_sources(url: str, deadline: float) -> dict:
 
     if fallback_url.startswith("https://"):
         try:
-            media = _extract(url, fallback_url, min(deadline, monotonic() + _EXTRACTOR_SECONDS))
+            with HttpsProxy(deadline=deadline, max_bytes=_INSPECTION_BYTES) as proxy:
+                try:
+                    media = _extract_with_proxy(url, fallback_url, min(deadline, monotonic() + _EXTRACTOR_SECONDS), proxy)
+                except (CrawlError, DownloadError) as error:
+                    if _terminal(error):
+                        raise
+                    failure = error
+                else:
+                    if media:
+                        return _result(media, True)
+
+                if browser and WINDOWS_BROWSER:
+                    browser_deadline = min(deadline, monotonic() + _BROWSER_SECONDS)
+                    media, browser_discovered = _browser_media(url, fallback_url, title, browser_deadline, proxy)
+                    discovered |= browser_discovered
+                    if media:
+                        return _result(media, True)
         except EngineUnavailable as error:
             failure = error
-        else:
-            if media:
-                return _result(media, True)
     return _result([], discovered, failure)
 
 
@@ -128,10 +163,8 @@ def _terminal(error: Exception | None) -> bool:
     return isinstance(error, DestinationBlocked) or isinstance(error, HttpStatusError) and error.status in (401, 403, 407)
 
 
-def _extract(page_url: str, verified_url: str, deadline: float) -> list[dict]:
-    ytdlp = _extractor()
-    with HttpsProxy(deadline=deadline, max_bytes=ytdlp.INSPECT_NETWORK_BYTES) as proxy:
-        choices = ytdlp.inspect(verified_url, proxy=proxy, deadline=deadline)
+def _extract_with_proxy(page_url: str, verified_url: str, deadline: float, proxy: HttpsProxy) -> list[dict]:
+    choices = _extractor().inspect(verified_url, proxy=proxy, deadline=deadline)
     media = []
     for choice in choices[:_MAX_SOURCES]:
         source = Source(page_url, verified_url, "yt-dlp", choice.extension[1:], choice.identity)
@@ -144,7 +177,43 @@ def _extract(page_url: str, verified_url: str, deadline: float) -> list[dict]:
     return media
 
 
-def _extractor():
+def _browser() -> ModuleType:
+    try:
+        from . import browser_source
+    except ModuleNotFoundError as error:
+        if error.name != "playwright":
+            raise
+        raise EngineUnavailable("The Chromium fallback is unavailable.") from None
+    return browser_source
+
+
+def _browser_media(
+    page_url: str, verified_url: str, title: str, deadline: float, proxy: HttpsProxy,
+) -> tuple[list[dict], bool]:
+    observed = _browser().inspect(verified_url, proxy=proxy, deadline=deadline - 4)
+    if not observed.candidates:
+        return [], observed.discovered
+    supported = _supported_candidates(page_url, [("browser", candidate) for candidate in observed.candidates])
+    referers = {url: origin for url, origin in observed.referers.items() if len(origin) <= 1024}
+    media = describe_media(
+        [candidate for _, candidate in supported], title, deadline=deadline, referers=referers,
+    )
+    rows = []
+    blocked = None
+    for (source, _), row in zip(supported, media, strict=True):
+        error = row.pop("probe_error")
+        if isinstance(error, DestinationBlocked):
+            blocked = error
+        if error is not None:
+            continue
+        row["recipe"] = _recipe(replace(source, referer=referers.get(source.url)))
+        rows.append(row)
+    if not rows and blocked is not None:
+        raise blocked
+    return rows, observed.discovered
+
+
+def _extractor() -> ModuleType:
     try:
         from . import ytdlp_source
     except ModuleNotFoundError as error:
@@ -154,7 +223,9 @@ def _extractor():
     return ytdlp_source
 
 
-def save_source(source: Source, stage: Path, extension: str, *, deadline: float, transfer: Transfer) -> None:
+def save_source(
+    source: Source, stage: Path, extension: str, *, deadline: float, transfer: Transfer, browser: bool = False,
+) -> None:
     if extension != source.extension:
         raise DownloadError(f"Choose a filename ending in {source.extension} for this video.")
     if stage.exists() or stage.is_symlink():
@@ -169,7 +240,7 @@ def save_source(source: Source, stage: Path, extension: str, *, deadline: float,
     stage.unlink(missing_ok=True)
     transfer.resolving()
     inspection_deadline = min(deadline, monotonic() + INSPECT_SECONDS)
-    match = source if source.strategy == "yt-dlp" else _refresh(source, inspection_deadline)
+    match = source if source.strategy == "yt-dlp" else _refresh(source, inspection_deadline, browser=browser)
     if match is None:
         raise DownloadError("The selected video could not be matched. Find videos again before saving.")
     remaining(deadline)
@@ -194,11 +265,26 @@ def _transfer(source: Source, stage: Path, deadline: float, transfer: Transfer) 
             deadline=deadline, max_bytes=2 * _MAX_VIDEO_BYTES + ytdlp.INSPECT_NETWORK_BYTES, transfer=transfer,
         ) as proxy:
             ytdlp.save(verified_url, source.identity, stage, source.extension, proxy=proxy, deadline=deadline, transfer=transfer)
+    elif source.strategy == "browser":
+        download_to_stage(
+            source.url, stage, source.extension, transfer=transfer, deadline=deadline, referer=source.referer,
+        )
     else:
         download_to_stage(source.url, stage, source.extension, transfer=transfer, deadline=deadline)
 
 
-def _refresh(source: Source, deadline: float) -> Source | None:
+def _refresh(source: Source, deadline: float, *, browser: bool = False) -> Source | None:
+    if source.strategy == "browser":
+        if not browser or not WINDOWS_BROWSER:
+            return None
+        url = source.page_url
+        if url.startswith("http://"):
+            url = read_page(url, verify_tls=False, deadline=min(deadline, monotonic() + _STATIC_SECONDS)).url
+        browser_deadline = min(deadline, monotonic() + _BROWSER_SECONDS)
+        with HttpsProxy(deadline=browser_deadline, max_bytes=_INSPECTION_BYTES) as proxy:
+            rows, _ = _browser_media(source.page_url, url, "", browser_deadline, proxy)
+        candidates = (Source.from_command(row["recipe"]) for row in rows)
+        return next((candidate for candidate in candidates if source.matches(candidate)), None)
     _, candidates, player_error = _read_candidates(source.page_url, deadline)
     if source.strategy == "player" and _terminal(player_error):
         raise player_error
