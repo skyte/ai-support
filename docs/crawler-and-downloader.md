@@ -20,7 +20,9 @@ The transport accepts public HTTP(S) URLs on default ports, checks DNS answers a
 
 The desktop downloader streams direct MP4 and WebM responses and remuxes supported HLS to MP4 with FFmpeg through PyAV. Interrupted direct transfers resume using verified byte ranges when the server provides a strong ETag and length. When range resumption is unavailable, the downloader retries the direct transfer once. [PyAV installation](https://pyav.basswood.io/docs/stable/overview/installation.html)
 
-For HLS, the downloader tries self-contained variants in bandwidth order and retries interrupted segments separately. It supports finite, unencrypted playlists with MPEG-TS or single-initialization fragmented MP4 segments. Separate renditions, HLS byte-range playlists, discontinuities, live streams, JavaScript players, and authentication are outside this workflow.
+The static HLS path tries self-contained variants in bandwidth order and retries interrupted segments separately. It supports finite, unencrypted playlists with MPEG-TS or single-initialization fragmented MP4 segments.
+
+If static inspection finds no usable source, the desktop worker tries yt-dlp 2026.12.06 on HTTPS pages. It supports native MP4 and WebM, selected finite HLS and DASH renditions, and compatible split tracks. The embedded extractor uses an authenticated local proxy that only connects to validated public addresses. Extraction supports sites that work without extra JavaScript runtimes. DRM, sign-in, and live capture are outside this workflow.
 
 The downloader limits source and output to 1 GiB each and accepts up to 8,192 HLS segments. It fetches pages and media through the public HTTP transport with HTTPS certificate and hostname verification disabled. The standalone crawler library defaults to verified TLS. The downloader publishes only a completed staging file and needs hard-link support on the destination filesystem to prevent overwrites.
 
@@ -28,14 +30,14 @@ The desktop tool remembers the default download folder and the optional aggregat
 
 The downloader recognizes the fallback player used by BDSMShip and LewdTeen from its video page and CDN playlist URL patterns. It reads the public player frame and places its direct MP4 first. The downloader fetches up to three byte ranges at a time, verifies the same strong ETag and requested offsets on every response, and retries interrupted ranges.
 
-Run the local fixture tests with `python -m unittest discover -s tests`. Install the `video-downloader` extra to include the desktop and HLS checks.
+Run `python -m unittest discover -s tests` for the local fixtures. The desktop and media tests use the `video-downloader` extra. The HTTPS fixtures use OpenSSL on `PATH` to generate temporary test credentials.
 
 ## Ownership and workflow
 
 | Owner | Responsibility |
 | --- | --- |
 | `crawler` | Read the submitted page, extract text, identify media candidates, and own the shared public HTTP transport. Playwright is the planned rendering adapter. |
-| `video_downloader` | Offer available sources, download direct files or HLS segments, and remux HLS locally. yt-dlp is the planned adapter for site-specific extraction. |
+| `video_downloader` | Offer available sources, use yt-dlp for site-specific extraction, and assemble compatible tracks locally. |
 | `ai_support.video_downloader.__main__` | Own the downloader's desktop startup and worker dispatch. The UI accepts a URL, shows results, lets the user choose a save destination, and displays progress and cancellation. |
 
 Keep the initial workflow local and scoped to the submitted page and the resources needed to read it. Site-wide traversal, browser-profile import, and bypassing DRM or access controls are outside this baseline. The downloader can resolve a submitted URL directly and use crawler results when needed. The standalone build should share this workflow and include Chromium only if it offers browser-based discovery.
@@ -62,4 +64,4 @@ Keep the initial workflow local and scoped to the submitted page and the resourc
 
 ## Unverified and known gaps
 
-The browser and extractor adapters still need verified connection-level enforcement before integration. Exact dependency pins, target OS versions and architectures, packaging and signing, and site coverage remain open. Before dependency upgrades, use upstream release notes and API docs to confirm support and behavior. Validate security and cleanup through the packaged entry point before claiming a supported release.
+Chromium discovery, platform-specific packaging, and signing are outside the current release. Before dependency upgrades, use upstream release notes and API docs to confirm support and behavior. Validate security and cleanup through the packaged entry point before claiming a supported packaged release.

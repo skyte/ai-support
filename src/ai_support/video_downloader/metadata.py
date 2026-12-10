@@ -8,10 +8,11 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from ai_support.crawler import CrawlError, DestinationBlocked, MediaCandidate
-from ai_support.crawler.public_http import ByteRange, content_length
+from ai_support.crawler.public_http import ByteRange, HttpStatusError, content_length
 
 from .download import DownloadError, suggested_extension
 from .http import open_download_url
+from .player_frame import is_player_media
 
 _MEDIA_SUFFIXES = {".mp4", ".webm", ".m3u8", ".vid", ".mov", ".m4v"}
 _GENERIC_NAMES = {"video", "index", "master", "playlist", "stream", "media", "download", "file", "play", "ts", "hls"}
@@ -31,6 +32,7 @@ def _describe(candidate: MediaCandidate, extension: str, page_title: str, deadli
     size = None
     estimated = False
     header_name = None
+    error = None
     try:
         if candidate.is_hls:
             from .hls import estimate_size
@@ -38,9 +40,9 @@ def _describe(candidate: MediaCandidate, extension: str, page_title: str, deadli
             size = estimate_size(candidate.url, deadline)
             estimated = size is not None
         else:
-            size, header_name = _probe_file(candidate.url, deadline)
-    except (CrawlError, DownloadError, OSError, ArithmeticError, ValueError):
-        pass
+            size, header_name = _probe_file(candidate.url, deadline, extension)
+    except (CrawlError, DownloadError, OSError, ArithmeticError, ValueError) as failure:
+        error = failure
 
     url_name = _safe_stem(unquote(PurePosixPath(urlsplit(candidate.url).path).name))
     if url_name.lower() in _GENERIC_NAMES or re.fullmatch(r"[a-fA-F0-9_-]+", url_name):
@@ -55,19 +57,27 @@ def _describe(candidate: MediaCandidate, extension: str, page_title: str, deadli
         "filename": name + extension,
         "size": size,
         "estimated_size": estimated,
+        "probe_error": error,
     }
 
 
-def _probe_file(url: str, deadline: float) -> tuple[int | None, str | None]:
+def _probe_file(url: str, deadline: float, extension: str) -> tuple[int | None, str | None]:
+    def headers(response):
+        if response.headers.get_content_type() != f"video/{extension[1:]}" and not is_player_media(url):
+            raise DownloadError("The source did not return supported video.")
+        return content_length(response), response.headers.get_filename()
+
     try:
         with open_download_url(url, deadline=deadline, head=True) as (_, response):
-            size, name = content_length(response), response.headers.get_filename()
+            size, name = headers(response)
     except DestinationBlocked:
         raise
-    except CrawlError:
+    except (CrawlError, DownloadError) as error:
+        if isinstance(error, HttpStatusError) and error.status in (401, 403, 407):
+            raise
         # Some media hosts only expose metadata on GET. Close after reading the headers.
         with open_download_url(url, deadline=deadline) as (_, response):
-            size, name = content_length(response), response.headers.get_filename()
+            size, name = headers(response)
     if size:
         return size, name
     try:

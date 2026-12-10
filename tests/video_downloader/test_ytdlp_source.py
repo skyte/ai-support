@@ -1,0 +1,182 @@
+import json
+from importlib.util import find_spec
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+import unittest
+from unittest.mock import patch
+
+if not (find_spec("yt_dlp") and find_spec("av") and find_spec("m3u8")):
+    raise unittest.SkipTest("The video-downloader extra is required")
+
+from ai_support.crawler import DestinationBlocked
+from ai_support.video_downloader import DownloadError
+from ai_support.video_downloader.egress import EngineUnavailable, HttpsProxy
+from ai_support.video_downloader.sources import Source, inspect_sources, save_source
+from ai_support.video_downloader.transfer import Transfer
+from yt_dlp.extractor.common import InfoExtractor
+
+from tls_fixture import mapped_network, tls_fixture
+from .test_hls import _video
+from .test_mux import make_track
+
+PAGE = "https://video.fixture/watch"
+MEDIA = "https://media.fixture"
+
+
+class FixtureIE(InfoExtractor):
+    _VALID_URL = r"https://video\.fixture/watch"
+
+    def _real_extract(self, url):
+        return self._download_json(url, "fixture")
+
+
+class ExtractorTests(unittest.TestCase):
+    def setUp(self):
+        from ai_support.video_downloader.ytdlp_source import _ProtectedDL
+
+        def extractors(engine):
+            engine.add_info_extractor(FixtureIE())
+
+        patcher = patch.object(_ProtectedDL, "add_default_info_extractors", extractors)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.directory = TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.stage = Path(self.directory.name) / "media"
+        self.requests = []
+        self.routes = {}
+        self.deadline = monotonic() + 15
+        self.video = _video("mp4")
+        self._page([self._direct("/clip.mp4")])
+        self.routes["/clip.mp4"] = (200, {"Content-Type": "video/mp4"}, self.video)
+
+    def test_combined_video_uses_real_native_downloader_through_proxy(self):
+        with self._network(), patch.dict(os.environ, {"NO_PROXY": "*", "HTTPS_PROXY": "http://127.0.0.1:1"}):
+            source = self._inspect()
+            self._save(source)
+        self.assertIn("/clip.mp4", self.requests)
+        self.assertEqual(self.stage.read_bytes(), self.video)
+
+    def test_dash_fragments_download_and_mux_every_track(self):
+        formats = self._split_tracks()
+        self._page(formats)
+        events = []
+        with self._network():
+            source = self._inspect()
+            self._save(source, Transfer(report=events.append))
+        import av
+
+        with av.open(self.stage) as video:
+            self.assertEqual(len(video.streams.video), 1)
+            self.assertEqual(len(video.streams.audio), 1)
+            self.assertGreater(len(list(video.decode(video=0))), 0)
+        self.assertEqual(events[-1]["received"], sum(len(entry[2]) for name, entry in self.routes.items() if name.endswith(".m4s")))
+        self.assertTrue(events[-1]["processing"])
+
+    def test_expired_delivery_url_is_resolved_once_with_the_same_id(self):
+        with self._network():
+            source = self._inspect()
+            self.routes["/clip.mp4"] = self._expire
+            self.routes["/fresh.mp4"] = (200, {"Content-Type": "video/mp4"}, self.video)
+            self._save(source)
+        self.assertEqual(self.requests.count("/clip.mp4"), 1)
+        self.assertEqual(self.requests.count("/fresh.mp4"), 1)
+        self.assertEqual(self.stage.read_bytes(), self.video)
+
+    def test_missing_dash_fragment_cannot_stage_a_file(self):
+        self._page(self._split_tracks())
+        del self.routes["/a-data.m4s"]
+        with self._network(), self.assertRaisesRegex(DownloadError, "every selected track"):
+            self._save(self._inspect())
+        self.assertFalse(self.stage.exists())
+        self.assertEqual(list(self.stage.parent.iterdir()), [])
+
+    def test_unsupported_protocol_cannot_invoke_external_downloader(self):
+        self._page([dict(self._direct("/clip.mp4"), protocol="m3u8")])
+        with self._network(), patch("yt_dlp.downloader.external.FFmpegFD.real_download") as external:
+            self.assertEqual(inspect_sources(PAGE, self.deadline)["media"], [])
+        external.assert_not_called()
+        self.assertNotIn("/clip.mp4", self.requests)
+
+    def test_hls_uses_preflighted_native_playlist_and_rejects_encryption(self):
+        playlist = b"#EXTM3U\n#EXTINF:0.12,\npart.ts\n#EXT-X-ENDLIST\n"
+        self._page([dict(self._direct("/hls"), protocol="m3u8_native")])
+        self.routes["/hls"] = (200, {}, playlist)
+        self.routes["/part.ts"] = (200, {}, _video("mpegts"))
+        with self._network(), patch("yt_dlp.downloader.external.FFmpegFD.real_download") as external:
+            source = self._inspect()
+            self._save(source)
+            self.stage.unlink()
+            self.routes["/hls"] = (200, {}, playlist.replace(
+                b"#EXTINF", b'#EXT-X-KEY:METHOD=AES-128,URI="key"\n#EXTINF',
+            ))
+            with self.assertRaisesRegex(DownloadError, "Encrypted"):
+                self._save(source)
+        external.assert_not_called()
+        self.assertNotIn("/key", self.requests)
+        self.assertFalse(self.stage.exists())
+
+    def test_private_redirect_is_terminal(self):
+        self.routes["/clip.mp4"] = (302, {"Location": "https://127.0.0.1/private"}, b"")
+        with self._network(), self.assertRaises(DestinationBlocked):
+            self._save(self._inspect())
+        self.assertFalse(self.stage.exists())
+        self.assertNotIn("/private", self.requests)
+        self.assertEqual(self.requests.count("/clip.mp4"), 1)
+
+    def test_reports_unavailable_proxy_when_fallback_is_required(self):
+        with self._network(), patch.object(HttpsProxy, "__enter__", side_effect=EngineUnavailable("Unavailable")):
+            result = inspect_sources(PAGE, self.deadline)
+        self.assertIn("Unavailable", result["fallback_error"])
+
+    def _inspect(self):
+        result = inspect_sources(PAGE, self.deadline)
+        self.assertEqual(len(result["media"]), 1, result)
+        return Source.from_command(result["media"][0]["recipe"])
+
+    def _save(self, source, transfer=None):
+        save_source(source, self.stage, ".mp4", deadline=self.deadline, transfer=transfer or Transfer())
+
+    def _expire(self):
+        self._page([self._direct("/fresh.mp4")])
+        return (410, {}, b"")
+
+    def _page(self, formats):
+        self.routes["/watch"] = (200, {"Content-Type": "application/json"}, json.dumps({
+            "id": "stable-id", "title": "Fixture clip", "formats": formats,
+        }).encode())
+
+    @staticmethod
+    def _direct(path):
+        return {"format_id": "main", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "url": MEDIA + path}
+
+    def _split_tracks(self):
+        result = []
+        for kind, token in (("video", "v"), ("audio", "a")):
+            track = make_track(kind, fragmented=True)
+            offset = track.index(b"moof") - 4
+            fragments = [(f"/{token}-init.m4s", track[:offset]), (f"/{token}-data.m4s", track[offset:])]
+            self.routes.update({path: (200, {}, data) for path, data in fragments})
+            result.append({
+                "format_id": token, "ext": "mp4" if token == "v" else "m4a",
+                "vcodec": "avc1" if token == "v" else "none", "acodec": "mp4a" if token == "a" else "none",
+                "protocol": "http_dash_segments", "url": MEDIA + fragments[0][0],
+                "fragments": [{"url": MEDIA + path} for path, _ in fragments],
+            })
+        return result
+
+    def _network(self):
+        from contextlib import ExitStack
+
+        def handler(path):
+            self.requests.append(path)
+            route = self.routes.get(path)
+            return route() if callable(route) else route
+
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        address = stack.enter_context(tls_fixture(handler))
+        stack.enter_context(mapped_network(address))
+        return stack

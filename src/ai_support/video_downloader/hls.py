@@ -1,7 +1,6 @@
 """Transfer a finite HLS stream through the guarded HTTP transport and remux it locally."""
 
 from http.client import HTTPResponse
-from io import FileIO
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import BinaryIO
@@ -17,6 +16,7 @@ from ai_support.crawler.public_http import (
 
 from . import DownloadError
 from .http import open_download_url
+from .mux import LimitedFile, deny_additional_input, open_local_media
 from .transfer import Transfer
 
 _MAX_PLAYLIST_BYTES = 512 * 1024
@@ -99,6 +99,7 @@ def estimate_size(url: str, deadline: float) -> int | None:
     with open_download_url(url, deadline=deadline) as (final_url, response):
         playlist = _read_playlist(final_url, response, deadline)
     if not playlist.is_variant:
+        _validate_media(playlist)
         return None
     _, media, _, bitrate = _load_variant(final_url, playlist, deadline)
     return int(sum(segment.duration for segment in media.segments) * bitrate / 8) if bitrate else None
@@ -153,35 +154,15 @@ def _media_url(base: str, resource: str) -> str:
         raise DestinationBlocked("The HLS playlist references an invalid URL.") from None
 
 
-def _deny_additional_input(_url: str, _flags: int, _options: dict) -> FileIO:
-    raise OSError("Additional FFmpeg inputs are disabled.")
-
-
-class _LimitedFile(FileIO):
-    def __init__(self, path: Path, max_bytes: int, deadline: float):
-        super().__init__(path, "x")
-        self._max_bytes = max_bytes
-        self._deadline = deadline
-
-    def write(self, data: bytes) -> int:
-        remaining(self._deadline)
-        if self.tell() + len(data) > self._max_bytes:
-            raise DownloadError("The HLS output exceeds the size limit.")
-        return super().write(data)
-
-
 def _remux_to_mp4(source: BinaryIO, input_format: str, stage: Path, deadline: float, max_bytes: int) -> None:
     try:
-        options = {"protocol_whitelist": "file"}
-        if input_format == "mov":
-            options["enable_drefs"] = "0"
-        with av.open(source, format=input_format, options=options, io_open=_deny_additional_input) as media:
+        with open_local_media(source, input_format) as media:
             video = media.streams.video[:1]
             if not video:
                 raise DownloadError("The HLS stream contains no video track.")
             streams = (*video, *media.streams.audio[:1])
-            with _LimitedFile(stage, max_bytes, deadline) as file:
-                with av.open(file, mode="w", format="mp4", io_open=_deny_additional_input) as output:
+            with LimitedFile(stage, max_bytes, deadline) as file:
+                with av.open(file, mode="w", format="mp4", io_open=deny_additional_input) as output:
                     outputs = {stream.index: output.add_stream_from_template(stream) for stream in streams}
                     wrote_video = False
                     for packet in media.demux(*streams):

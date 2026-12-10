@@ -4,7 +4,7 @@ A collection of independent tools and shared libraries.
 
 ## Video downloader
 
-Reads static pages and saves direct MP4 and WebM files or supported HLS streams as MP4.
+Saves public on-demand video as MP4 or WebM, using static page discovery and a yt-dlp fallback.
 
 Requires Python 3.12 or newer and a desktop environment supported by PySide6.
 

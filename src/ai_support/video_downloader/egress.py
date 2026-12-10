@@ -79,6 +79,10 @@ class HttpsProxy:
     def url(self) -> str:
         return f"http://{self._username}:{self._password}@127.0.0.1:{self._port}"
 
+    @property
+    def authorization(self) -> str:
+        return self._authorization.decode("ascii")
+
     def browser_settings(self) -> dict[str, str]:
         return {
             "server": f"http://127.0.0.1:{self._port}",

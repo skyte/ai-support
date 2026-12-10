@@ -34,10 +34,16 @@ def run_worker() -> int:
             stage = Path(command["stage"])
             if not stage.is_absolute() or stage.name != "media":
                 raise ValueError("Invalid job staging path")
+            deadline = started + download_timeout(transfer.limit)
             save_source(
                 source, stage, command["extension"], transfer=transfer,
-                deadline=started + download_timeout(transfer.limit),
+                deadline=deadline,
             )
+            if source.strategy != "yt-dlp":
+                from .mux import validate_stage
+
+                transfer.processing()
+                validate_stage(stage, source.extension, deadline)
             result = {"downloaded": True}
         else:
             raise ValueError("Invalid worker command")

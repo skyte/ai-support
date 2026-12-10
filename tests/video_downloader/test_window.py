@@ -57,7 +57,9 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_find_and_save_video_through_desktop_worker(self):
-        video = b"\x00\x00\x00\x18ftypisom" + b"fixture"
+        from .test_hls import _video
+
+        video = _video("mp4")
         with TemporaryDirectory() as directory:
             fixture = Path(directory)
             self._configure_worker(fixture, {
@@ -125,7 +127,9 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertEqual(list(fixture.glob(".ai-support-*")), [])
 
     def test_suggests_filename_and_reports_progress_with_a_speed_limit(self):
-        video = b"\x00\x00\x00\x18ftypisom" + b"x" * 160_000
+        from .test_hls import _video
+
+        video = _video("mp4") + (160_000).to_bytes(4, "big") + b"free" + b"x" * 159_992
         with TemporaryDirectory() as directory:
             folder = Path(directory)
             self._configure_worker(folder, {
@@ -138,7 +142,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.window._inspect.click()
             self._wait_until_idle()
             self.assertIn("Weekend clip", self.window._media.itemText(0))
-            self.assertIn("160.0 KB", self.window._media.itemText(0))
+            self.assertIn(f"{len(video) / 1000:,.1f} KB", self.window._media.itemText(0))
             destination = folder / "Weekend clip.mp4"
             started = monotonic()
             with patch(
@@ -160,7 +164,9 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertEqual(destination.read_bytes(), video)
 
     def test_prefers_fallback_mp4_for_the_site(self):
-        body = b"\x00\x00\x00\x18ftypisom" + b"fixture"
+        from .test_hls import _video
+
+        body = _video("mp4")
         token = base64.b64encode(b"https://cdn1.lewdteen.com/vid/deadbeef.vid").decode()[::-1]
         with TemporaryDirectory() as directory:
             fixture = Path(directory)
