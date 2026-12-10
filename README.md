@@ -38,3 +38,5 @@ python -m ai_support.video_downloader
 On Windows x64, run `python -m playwright install chromium` to enable browser discovery from source.
 
 [Crawler library and native build instructions](docs/crawler-and-downloader.md) · [Development and tests](docs/engineering.md)
+
+The project code uses the [MIT License](LICENSE).
