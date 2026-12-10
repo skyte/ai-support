@@ -2,7 +2,6 @@
 
 from http.client import HTTPResponse
 from pathlib import Path
-from time import monotonic
 from typing import BinaryIO
 
 from ai_support.crawler import MediaCandidate
@@ -11,7 +10,6 @@ from ai_support.crawler.public_http import TransferInterrupted, content_length
 from .. import DownloadError
 from ..network.http import media_opener
 from .formats import VIDEO_EXTENSIONS, is_player_media
-from ..job_policy import MAX_VIDEO_BYTES, download_timeout
 from .transfer import Transfer
 
 def download_to_stage(
@@ -20,14 +18,14 @@ def download_to_stage(
 ) -> None:
     transfer = transfer if transfer is not None else Transfer()
     if deadline is None:
-        deadline = monotonic() + download_timeout(transfer.limit)
+        deadline = float("inf")
     open_url = media_opener(url, referer)
     if referer is None and is_player_media(url):
         if extension != ".mp4":
             raise DownloadError("Choose a filename ending in .mp4 for this video.")
         from .ranged import download_player_mp4
 
-        download_player_mp4(url, stage, deadline=deadline, max_bytes=MAX_VIDEO_BYTES, transfer=transfer)
+        download_player_mp4(url, stage, deadline=deadline, transfer=transfer)
         return
     with open_url(url, deadline=deadline) as (final_url, response):
         content_type = response.headers.get_content_type()
@@ -37,7 +35,7 @@ def download_to_stage(
             from .hls import download_hls
 
             download_hls(
-                final_url, response, stage, deadline=deadline, max_bytes=MAX_VIDEO_BYTES, transfer=transfer,
+                final_url, response, stage, deadline=deadline, transfer=transfer,
                 open_url=open_url,
             )
             return
@@ -53,7 +51,7 @@ def download_to_stage(
     from .ranged import resume_direct_video
 
     if resume_direct_video(
-        final_url, stage, length=length, etag=etag, deadline=deadline, max_bytes=MAX_VIDEO_BYTES, transfer=transfer,
+        final_url, stage, length=length, etag=etag, deadline=deadline, transfer=transfer,
         open_url=open_url,
     ):
         return
@@ -74,7 +72,7 @@ def _check_format(content_type: str, extension: str) -> None:
 def _copy_direct(response: HTTPResponse, file: BinaryIO, extension: str, deadline: float, transfer: Transfer) -> None:
     transfer.start_file(content_length(response))
     prefix = bytearray()
-    for chunk in transfer.chunks(response, max_bytes=MAX_VIDEO_BYTES, deadline=deadline):
+    for chunk in transfer.chunks(response, deadline=deadline):
         if len(prefix) < 12:
             prefix.extend(chunk[:12 - len(prefix)])
             if len(prefix) == 12 and not _has_video_header(prefix, extension):

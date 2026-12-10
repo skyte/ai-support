@@ -28,7 +28,7 @@ class Transfer:
         self._segments = 0
         self._segments_done = 0
 
-    def chunks(self, response: HTTPResponse, *, max_bytes: int, deadline: float) -> Iterator[bytes]:
+    def chunks(self, response: HTTPResponse, *, deadline: float, max_bytes: int | None = None) -> Iterator[bytes]:
         chunk_size = min(_MAX_CHUNK, self.limit // 4) if self.limit else _MAX_CHUNK
         for chunk in read_chunks(response, max_bytes=max_bytes, deadline=deadline, chunk_size=chunk_size):
             self.pace(len(chunk), deadline)

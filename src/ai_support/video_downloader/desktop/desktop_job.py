@@ -38,7 +38,7 @@ class DesktopJob(QObject):
         self.process.readyReadStandardError.connect(self._read_progress)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
-        self.timer.timeout.connect(lambda: self.stop("The job exceeded its time limit."))
+        self.timer.timeout.connect(self._timeout)
         self._seconds = seconds
         self._progress_output = b""
         self._settled = False
@@ -102,6 +102,12 @@ class DesktopJob(QObject):
         if self.process.state() == QProcess.ProcessState.Running:
             self.process.kill()
 
+    def _timeout(self) -> None:
+        if self.destination is not None:
+            self.stop("The download exceeded its time limit without progress.")
+        else:
+            self.stop("The job exceeded its time limit.")
+
     def _process_error(self, error: QProcess.ProcessError) -> None:
         if error == QProcess.ProcessError.FailedToStart:
             self._complete(JobResult(self.stopped_message or "Could not start the desktop worker."))
@@ -119,6 +125,8 @@ class DesktopJob(QObject):
                 except (ValueError, UnicodeError):
                     continue
                 if isinstance(record, dict):
+                    if self.destination is not None and self.timer.isActive():
+                        self.timer.start(self._seconds * 1000)
                     self.progress.emit(record)
 
     def _process_finished(self, exit_code: int, exit_status: QProcess.ExitStatus) -> None:

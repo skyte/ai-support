@@ -254,7 +254,7 @@ def content_length(response: HTTPResponse) -> int | None:
 
 
 def read_chunks(
-    response: HTTPResponse, *, max_bytes: int, deadline: float, chunk_size: int = _CHUNK_SIZE,
+    response: HTTPResponse, *, max_bytes: int | None, deadline: float, chunk_size: int = _CHUNK_SIZE,
 ) -> Iterator[bytes]:
     if response.headers.get("Content-Encoding", "identity").lower() != "identity":
         raise CrawlError("The server returned an unsupported content encoding.")
@@ -262,20 +262,21 @@ def read_chunks(
     transfers = response.headers.get_all("Transfer-Encoding", [])
     if transfers and (expected_size is not None or [value.lower() for value in transfers] != ["chunked"]):
         raise CrawlError("The server returned unsupported response framing.")
-    if expected_size is not None and expected_size > max_bytes:
+    if max_bytes is not None and expected_size is not None and expected_size > max_bytes:
         raise CrawlError("The response exceeds the size limit.")
     size = 0
     while True:
         remaining(deadline)
         try:
-            chunk = response.read1(min(chunk_size, max_bytes - size + 1))
+            amount = chunk_size if max_bytes is None else min(chunk_size, max_bytes - size + 1)
+            chunk = response.read1(amount)
         except (OSError, HTTPException):
             raise TransferInterrupted("The connection was interrupted while reading the response.") from None
         remaining(deadline)
         if not chunk:
             break
         size += len(chunk)
-        if size > max_bytes:
+        if max_bytes is not None and size > max_bytes:
             raise CrawlError("The response exceeds the size limit.")
         yield chunk
     if expected_size is not None and size != expected_size:

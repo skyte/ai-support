@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from ..job_policy import download_timeout
+from ..job_policy import DOWNLOAD_IDLE_SECONDS
 from .desktop_job import DesktopJob, JobResult
 
 
@@ -75,7 +75,7 @@ class DownloadQueue(QObject):
                 "action": "download", "source": request.source,
                 "extension": request.destination.suffix.lower(), "rate_limit": request.rate,
             }
-            job = DesktopJob(command, download_timeout(request.rate), self, destination=request.destination)
+            job = DesktopJob(command, DOWNLOAD_IDLE_SECONDS, self, destination=request.destination)
             self._active[request.row_id] = job
             job.progress.connect(lambda progress, row_id=request.row_id: self.progress.emit(row_id, progress))
             job.completed.connect(lambda result, request=request: self._finish(request, result))

@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from ai_support.crawler.public_http import HttpStatusError
 from ai_support.video_downloader import DownloadError
 from ai_support.video_downloader.media.download import download_to_stage
 
@@ -69,6 +70,33 @@ class DownloadTests(unittest.TestCase):
             self.assertEqual(stage.read_bytes(), body)
         self.assertIn(b"Range: bytes=12-", ignored.request)
         self.assertNotIn(b"Range:", complete.request)
+
+    def test_large_declared_video_reaches_bounded_range_recovery(self):
+        prefix = bytes.fromhex("000000186674797069736f6d")
+        first = FixtureSocket(response_bytes({
+            "Content-Type": "video/mp4", "Content-Length": str(12 * 1024**3), "ETag": '"large"',
+        }, prefix))
+        denied = []
+
+        def connect(_address, *, timeout):
+            if not first.request:
+                return first
+            response = FixtureSocket(response_bytes({}, status="403 Forbidden"))
+            denied.append(response)
+            return response
+
+        with (
+            TemporaryDirectory() as directory,
+            patch("socket.getaddrinfo", return_value=[resolved_ipv4("93.184.216.34")]),
+            patch("socket.create_connection", side_effect=connect),
+        ):
+            stage = Path(directory) / "media"
+            with self.assertRaises(HttpStatusError) as raised:
+                download_to_stage("http://fixture.example/large.mp4", stage, ".mp4")
+            self.assertEqual(raised.exception.status, 403)
+            self.assertEqual(stage.read_bytes(), prefix)
+        self.assertIn(b"Range: bytes=12-", b"".join(response.request for response in denied))
+        self.assertLessEqual(len(denied), 3)
 
     def test_desktop_worker_reports_blocked_destination_without_qt(self):
         result = subprocess.run(

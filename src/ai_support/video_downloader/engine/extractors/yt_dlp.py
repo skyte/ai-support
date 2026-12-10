@@ -23,7 +23,6 @@ from yt_dlp.utils import YoutubeDLError
 from ai_support.crawler.public_http import DestinationBlocked, HttpStatusError, remaining
 
 from ... import DownloadError
-from ...job_policy import MAX_VIDEO_BYTES
 from ...network.egress import HttpsProxy
 from ...media.hls import MAX_PLAYLIST_BYTES, MAX_SEGMENTS, validate_media_playlist
 from ..metadata import safe_filename_stem
@@ -307,8 +306,6 @@ def _renditions(info: dict) -> list[Rendition]:
             ]
             size = int(sum(size_parts)) if all(size_parts) else None
             estimated = size is not None and any(not _number(fmt.get("filesize")) for fmt in pair)
-            if size and size > (MAX_VIDEO_BYTES // 2 if split else MAX_VIDEO_BYTES):
-                continue
             height = int(_number(video.get("height")))
             previous = result.get(identity)
             if previous is not None and previous.formats != pair:
@@ -375,7 +372,7 @@ def save(
             selected = next((item for item in choices if item.identity == identity and item.extension == extension), None)
             if selected is None:
                 raise DownloadError("The selected video could not be matched. Find videos again before saving.")
-            proxy.pace_media()
+            proxy.begin_media_transfer()
             _download(engine, selected, stage, Path(work), deadline, transfer)
             proxy.check_budget()
     except (YoutubeDLError, RequestError):
@@ -385,9 +382,7 @@ def save(
 
 def _download(engine, selected: Rendition, stage: Path, work: Path, deadline: float, transfer: Transfer) -> None:
     inputs = []
-    completed = 0
     direct = len(selected.formats) == 1 and selected.formats[0]["protocol"] == "https"
-    budget = MAX_VIDEO_BYTES if direct else MAX_VIDEO_BYTES // 2
     transfer.start_file(selected.size)
 
     for index, fmt in enumerate(selected.formats):
@@ -407,22 +402,19 @@ def _download(engine, selected: Rendition, stage: Path, work: Path, deadline: fl
             nonlocal previous
             remaining(deadline)
             current = int(status.get("downloaded_bytes") or status.get("total_bytes") or 0)
-            if current > budget - completed:
-                raise DownloadError("The video exceeds the size limit.")
             transfer.advance(current - previous)
             previous = current
 
-        native = downloader(engine, {**engine.params, "max_filesize": budget - completed})
+        native = downloader(engine, engine.params.copy())
         native.add_progress_hook(progress)
         success, _ = native.download(str(track), fmt)
-        if not success or not track.is_file() or not 0 < (size := track.stat().st_size) <= budget - completed:
+        if not success or not track.is_file() or (size := track.stat().st_size) <= 0:
             raise DownloadError("The extractor could not complete every selected track.")
         transfer.advance(size - previous)
-        completed += size
         kinds = _track_kinds(fmt)
         if len(kinds) == 2 and fmt.get("acodec") is None:
             kinds = ("video",)
         inputs.append((track, kinds))
 
     transfer.processing()
-    stage_tracks(inputs, stage, selected.extension, deadline=deadline, max_bytes=MAX_VIDEO_BYTES, direct=direct)
+    stage_tracks(inputs, stage, selected.extension, deadline=deadline, direct=direct)

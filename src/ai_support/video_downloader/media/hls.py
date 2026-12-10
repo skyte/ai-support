@@ -16,7 +16,7 @@ from ai_support.crawler.public_http import (
 
 from .. import DownloadError
 from ..network.http import open_download_url
-from .mux import LimitedFile, deny_additional_input, open_local_media
+from .mux import deny_additional_input, open_local_media
 from .transfer import Transfer
 
 MAX_PLAYLIST_BYTES = 512 * 1024
@@ -26,7 +26,7 @@ _MAX_SEGMENT_ATTEMPTS = 3
 
 
 def download_hls(
-    url: str, response: HTTPResponse, stage: Path, *, deadline: float, max_bytes: int, transfer: Transfer,
+    url: str, response: HTTPResponse, stage: Path, *, deadline: float, transfer: Transfer,
     open_url=open_download_url,
 ) -> None:
     playlist = _read_playlist(url, response, deadline)
@@ -41,7 +41,7 @@ def download_hls(
             resources.insert(0, init_uri)
         transfer.start_segments(len(resources))
         for uri in resources:
-            _append_segment(_media_url(url, uri), source, deadline, max_bytes, transfer, open_url)
+            _append_segment(_media_url(url, uri), source, deadline, transfer, open_url)
             transfer.segment_finished()
         source.seek(0)
         prefix = source.read(377)
@@ -53,7 +53,7 @@ def download_hls(
         else:
             raise DownloadError("The HLS stream does not contain supported MP4 or MPEG-TS segments.")
         transfer.processing()
-        _remux_to_mp4(source, input_format, stage, deadline, max_bytes)
+        _remux_to_mp4(source, input_format, stage, deadline)
 
 
 def _read_playlist(url: str, response: HTTPResponse, deadline: float) -> M3U8:
@@ -106,12 +106,12 @@ def estimate_size(url: str, deadline: float, open_url=open_download_url) -> int 
     return int(sum(segment.duration for segment in media.segments) * bitrate / 8) if bitrate else None
 
 
-def _append_segment(url: str, source: BinaryIO, deadline: float, max_bytes: int, transfer: Transfer, open_url) -> None:
+def _append_segment(url: str, source: BinaryIO, deadline: float, transfer: Transfer, open_url) -> None:
     offset = source.tell()
     for attempt in range(_MAX_SEGMENT_ATTEMPTS):
         try:
             with open_url(url, deadline=deadline) as (_, response):
-                for chunk in transfer.chunks(response, max_bytes=max_bytes - offset, deadline=deadline):
+                for chunk in transfer.chunks(response, deadline=deadline):
                     transfer.advance(source.write(chunk))
                 if source.tell() == offset:
                     raise DownloadError("The HLS stream contains an empty media resource.")
@@ -155,14 +155,14 @@ def _media_url(base: str, resource: str) -> str:
         raise DestinationBlocked("The HLS playlist references an invalid URL.") from None
 
 
-def _remux_to_mp4(source: BinaryIO, input_format: str, stage: Path, deadline: float, max_bytes: int) -> None:
+def _remux_to_mp4(source: BinaryIO, input_format: str, stage: Path, deadline: float) -> None:
     try:
         with open_local_media(source, input_format) as media:
             video = media.streams.video[:1]
             if not video:
                 raise DownloadError("The HLS stream contains no video track.")
             streams = (*video, *media.streams.audio[:1])
-            with LimitedFile(stage, max_bytes, deadline) as file:
+            with stage.open("xb") as file:
                 with av.open(file, mode="w", format="mp4", io_open=deny_additional_input) as output:
                     outputs = {stream.index: output.add_stream_from_template(stream) for stream in streams}
                     written = set()

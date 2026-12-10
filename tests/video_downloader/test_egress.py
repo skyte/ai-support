@@ -33,17 +33,17 @@ class ProxyTests(unittest.TestCase):
             upstream.sendall(b"response")
             self.assertEqual(self._read(client, 8), b"response")
 
-    def test_paces_only_downstream_media_with_the_proxy_deadline_and_stop_event(self):
+    def test_media_outgrows_the_inspection_budget_and_paces_only_downstream(self):
         calls = []
         deadline = monotonic() + 10
-        with HttpsProxy(deadline=deadline, max_bytes=1024, pace=lambda *args: calls.append(args), dial=self._dial) as proxy:
+        with HttpsProxy(deadline=deadline, max_bytes=6, pace=lambda *args: calls.append(args), dial=self._dial) as proxy:
             with self._client(proxy) as client:
                 client.sendall(self._request(proxy))
                 self.assertIn(b"200 Connection Established", self._reply(client))
                 upstream = self.upstreams.get(timeout=2)
                 upstream.sendall(b"before")
                 self.assertEqual(self._read(client, 6), b"before")
-                proxy.pace_media()
+                proxy.begin_media_transfer()
                 client.sendall(b"request")
                 self.assertEqual(self._read(upstream, 7), b"request")
                 upstream.sendall(b"response")

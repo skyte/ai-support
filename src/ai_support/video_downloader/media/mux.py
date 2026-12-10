@@ -26,19 +26,6 @@ def open_local_media(file: BinaryIO, container: str):
         yield media
 
 
-class LimitedFile(FileIO):
-    def __init__(self, path: Path, max_bytes: int, deadline: float):
-        super().__init__(path, "x")
-        self._max_bytes = max_bytes
-        self._deadline = deadline
-
-    def write(self, data: bytes) -> int:
-        remaining(self._deadline)
-        if self.tell() + len(data) > self._max_bytes:
-            raise DownloadError("The video output exceeds the size limit.")
-        return super().write(data)
-
-
 def _container(file: BinaryIO) -> str:
     prefix = file.read(377)
     file.seek(0)
@@ -86,7 +73,7 @@ def validate_stage(stage: Path, extension: str, deadline: float) -> None:
 
 def stage_tracks(
     inputs: list[tuple[Path, tuple[str, ...]]], stage: Path, extension: str, *,
-    deadline: float, max_bytes: int, direct: bool = False,
+    deadline: float, direct: bool = False,
 ) -> None:
     container = "mov" if extension == ".mp4" else "matroska"
     try:
@@ -95,11 +82,8 @@ def stage_tracks(
             _validate(file, required, deadline, container)
             file.rename(stage)
             return
-        max_output = max_bytes - sum(path.stat().st_size for path, _ in inputs)
-        if max_output <= 0:
-            raise DownloadError("The inputs leave no space within the video size limit for muxing.")
         with ExitStack() as stack:
-            file = stack.enter_context(LimitedFile(stage, max_output, deadline))
+            file = stack.enter_context(stage.open("xb"))
             output = stack.enter_context(av.open(
                 file, mode="w", format="mp4" if extension == ".mp4" else "webm", io_open=deny_additional_input,
             ))

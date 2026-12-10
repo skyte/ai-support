@@ -351,6 +351,37 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self._wait_until_idle()
             self.assertEqual(self.window._status.text(), "The destination resolves to a non-public address.")
 
+    def test_download_timeout_tracks_inactivity_instead_of_total_runtime(self):
+        from ai_support.video_downloader.desktop.desktop_job import DesktopJob
+
+        with TemporaryDirectory() as parent:
+            for active in (True, False):
+                with self.subTest(active=active):
+                    destination = Path(parent) / ("active.mp4" if active else "stalled.mp4")
+                    script = """
+import sys
+from pathlib import Path
+from time import sleep
+for _ in range(8):
+    print('progress {"received": 1}', file=sys.stderr, flush=True)
+    sleep(0.25)
+Path(sys.argv[1]).write_bytes(b"fixture")
+print('{"downloaded": true}', flush=True)
+""" if active else "from time import sleep; sleep(5)"
+
+                    def start(job):
+                        job.process.start(sys.executable, ["-c", script, job.command["stage"]])
+
+                    with patch.object(DesktopJob, "_start_process", start):
+                        self.window._start_job({"action": "download"}, 1, "Testing", destination=destination)
+                        self._wait_until_idle()
+                    if active:
+                        self.assertEqual(destination.read_bytes(), b"fixture")
+                    else:
+                        self.assertIn("without progress", self.window._status.text())
+                        self.assertFalse(destination.exists())
+                    self.assertEqual(list(Path(parent).glob(".ai-support-*")), [])
+
     @unittest.skipUnless(WINDOWS_BROWSER, "Windows x64 containment is required")
     def test_containment_setup_failure_disables_browser_and_preserves_static_download(self):
         from .test_hls import _video

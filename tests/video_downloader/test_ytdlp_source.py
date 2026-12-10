@@ -76,6 +76,13 @@ class ExtractorTests(unittest.TestCase):
             self._save(Source.from_command(rows[0]["recipe"]))
         self.assertEqual(self.stage.read_bytes(), self.video)
 
+    def test_rendition_above_the_old_limit_remains_selectable(self):
+        size = 12 * 1024**3
+        self._page([dict(self._direct("/clip.mp4"), filesize=size)])
+        with self._network():
+            rows = inspect_sources(PAGE, self.deadline)["media"]
+        self.assertEqual([row["size"] for row in rows], [size])
+
     def test_dash_fragments_download_and_mux_every_track(self):
         formats = self._split_tracks()
         self._page(formats)

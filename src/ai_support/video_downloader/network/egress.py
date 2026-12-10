@@ -36,7 +36,7 @@ class HttpsProxy:
         dial: Callable[..., socket.socket] | None = None,
     ):
         self._deadline = deadline
-        self._max_bytes = max_bytes
+        self._inspection_budget: int | None = max_bytes
         self._pace = pace
         self._pace_media = False
         self._dial = dial
@@ -91,8 +91,11 @@ class HttpsProxy:
             "bypass": "<-loopback>",
         }
 
-    def pace_media(self) -> None:
-        self._pace_media = True
+    def begin_media_transfer(self) -> None:
+        with self._lock:
+            self._inspection_budget = None
+            self._pace_media = True
+        self.check_budget()
 
     @property
     def denials(self) -> int:
@@ -225,8 +228,9 @@ class HttpsProxy:
 
     def _forward(self, target: socket.socket, data: bytes, *, downstream: bool) -> None:
         with self._lock:
-            self._received += len(data)
-            self._exhausted |= self._received > self._max_bytes
+            if self._inspection_budget is not None:
+                self._received += len(data)
+                self._exhausted |= self._received > self._inspection_budget
         self.check_budget()
         if downstream and self._pace_media and self._pace is not None:
             self._pace(len(data), self._deadline, self._stop)

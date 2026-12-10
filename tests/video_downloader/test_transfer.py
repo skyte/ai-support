@@ -3,7 +3,7 @@ from http.client import HTTPResponse
 from time import monotonic
 import unittest
 
-from ai_support.video_downloader.job_policy import MIN_RATE, download_timeout
+from ai_support.video_downloader.job_policy import DOWNLOAD_IDLE_SECONDS, MIN_RATE
 from ai_support.video_downloader.media.transfer import Transfer
 
 from http_fixture import FixtureSocket, response_bytes
@@ -29,6 +29,5 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(size, 3 * len(body))
         self.assertGreaterEqual(monotonic() - started, size / rate)
 
-    def test_minimum_speed_limit_still_fits_the_desktop_job_timer(self):
-        self.assertGreater(download_timeout(MIN_RATE), 1024**3 / MIN_RATE)
-        self.assertLess(download_timeout(MIN_RATE) * 1000, 2**31 - 1)
+    def test_download_idle_timeout_fits_the_desktop_job_timer(self):
+        self.assertLess(DOWNLOAD_IDLE_SECONDS * 1000, 2**31 - 1)

@@ -8,7 +8,7 @@ from time import monotonic
 from ai_support.crawler import CrawlError
 
 from .. import DownloadError
-from ..job_policy import INSPECT_SECONDS, download_timeout
+from ..job_policy import INSPECT_SECONDS
 from .discovery import inspect_sources
 from .save import save_source
 from .source import Source, validate_url
@@ -39,7 +39,8 @@ def run_worker() -> int:
             stage = Path(command["stage"])
             if not stage.is_absolute() or stage.name != "media":
                 raise ValueError("Invalid job staging path")
-            deadline = started + download_timeout(transfer.limit)
+            # The desktop supervises inactivity while transport calls retain their I/O timeouts.
+            deadline = float("inf")
             save_source(
                 source, stage, command["extension"], transfer=transfer,
                 deadline=deadline, browser=browser,

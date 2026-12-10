@@ -1,7 +1,8 @@
 """Transfer the player's large MP4 in independently verified HTTP byte ranges."""
 
-from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 import re
 from typing import BinaryIO
@@ -28,10 +29,10 @@ class _Representation:
     etag: str
 
 
-def download_player_mp4(url: str, stage: Path, *, deadline: float, max_bytes: int, transfer: Transfer) -> None:
-    first_end = min(_INITIAL_BYTES, max_bytes) - 1
+def download_player_mp4(url: str, stage: Path, *, deadline: float, transfer: Transfer) -> None:
+    first_end = _INITIAL_BYTES - 1
     with stage.open("xb+") as file:
-        version = _copy_range(url, ByteRange(0, first_end), file, deadline, max_bytes, transfer)
+        version = _copy_range(url, ByteRange(0, first_end), file, deadline, transfer)
         if not is_player_media(version.url):
             raise DownloadError("The fallback video redirected to an unexpected destination.")
         next_offset = file.tell()
@@ -40,28 +41,28 @@ def download_player_mp4(url: str, stage: Path, *, deadline: float, max_bytes: in
         prefix = file.read(12)
         if len(prefix) < 12 or prefix[4:8] != b"ftyp":
             raise DownloadError("The fallback response did not contain an MP4 header.")
-    _fill_ranges(stage, next_offset, version, deadline, max_bytes, transfer)
+    _fill_ranges(stage, next_offset, version, deadline, transfer)
 
 
 def resume_direct_video(
-    url: str, stage: Path, *, length: str, etag: str, deadline: float, max_bytes: int, transfer: Transfer,
+    url: str, stage: Path, *, length: str, etag: str, deadline: float, transfer: Transfer,
     open_url=open_download_url,
 ) -> bool:
     if not re.fullmatch(r"[0-9]{1,18}", length) or not _STRONG_ETAG.fullmatch(etag):
         return False
     size = int(length)
     offset = stage.stat().st_size
-    if not 12 <= offset < size <= max_bytes:
+    if not 12 <= offset < size:
         return False
     try:
-        _fill_ranges(stage, offset, _Representation(url, size, etag), deadline, max_bytes, transfer, open_url)
+        _fill_ranges(stage, offset, _Representation(url, size, etag), deadline, transfer, open_url)
     except RangeUnavailable:
         return False
     return True
 
 
 def _fill_ranges(
-    stage: Path, next_offset: int, version: _Representation, deadline: float, max_bytes: int,
+    stage: Path, next_offset: int, version: _Representation, deadline: float,
     transfer: Transfer, open_url=open_download_url,
 ) -> None:
     def fetch_block(start: int) -> None:
@@ -69,19 +70,24 @@ def _fill_ranges(
         # Each worker owns a file descriptor and writes only its assigned range.
         with stage.open("r+b") as output:
             _copy_range(
-                version.url, ByteRange(start, end, version.etag), output, deadline, max_bytes, transfer, version,
+                version.url, ByteRange(start, end, version.etag), output, deadline, transfer, version,
                 open_url,
             )
 
-    offsets = range(next_offset, version.size, _BLOCK_BYTES)
-    if not offsets:
-        return
+    offsets = iter(range(next_offset, version.size, _BLOCK_BYTES))
     with ThreadPoolExecutor(max_workers=_MAX_WORKERS) as pool:
-        futures = [pool.submit(fetch_block, offset) for offset in offsets]
-        _, pending = wait(futures, return_when=FIRST_EXCEPTION)
-        for future in pending:
-            future.cancel()
-    errors = [future.exception() for future in futures if not future.cancelled()]
+        pending = {pool.submit(fetch_block, offset) for offset in islice(offsets, _MAX_WORKERS)}
+        errors = []
+        while pending:
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            errors = [future.exception() for future in done if not future.cancelled()]
+            if any(error is not None for error in errors):
+                for future in pending:
+                    future.cancel()
+                finished, _ = wait(pending)
+                errors.extend(future.exception() for future in finished if not future.cancelled())
+                break
+            pending.update(pool.submit(fetch_block, offset) for offset in islice(offsets, len(done)))
     # A range that stopped on a terminal error must prevent recovery of a concurrently expired range.
     retryable = None
     for error in errors:
@@ -98,7 +104,7 @@ def _fill_ranges(
 
 
 def _copy_range(
-    url: str, requested: ByteRange, file: BinaryIO, deadline: float, max_bytes: int, transfer: Transfer,
+    url: str, requested: ByteRange, file: BinaryIO, deadline: float, transfer: Transfer,
     previous: _Representation | None = None, open_url=open_download_url,
 ) -> _Representation:
     for attempt in range(_MAX_ATTEMPTS):
@@ -113,8 +119,6 @@ def _copy_range(
                 version = _Representation(final_url, total, etag)
                 if previous is not None and version != previous:
                     raise DownloadError("The video changed during download.")
-                if total > max_bytes:
-                    raise DownloadError("The video exceeds the size limit.")
                 if start != requested.start or end < start or end != min(requested.end, total - 1):
                     raise DownloadError("The CDN returned a different byte range than requested.")
                 if previous is None:

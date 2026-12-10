@@ -6,7 +6,7 @@ from time import monotonic
 from ai_support.crawler.public_http import HttpStatusError, remaining
 
 from .. import DownloadError
-from ..job_policy import INSPECT_SECONDS, MAX_VIDEO_BYTES
+from ..job_policy import INSPECT_SECONDS
 from ..media.download import download_to_stage
 from ..media.transfer import Transfer
 from ..network.egress import HttpsProxy
@@ -50,7 +50,7 @@ def _transfer(source: Source, stage: Path, deadline: float, transfer: Transfer) 
         transfer.resolving()
         verified_url = revalidate_original_page(source.page_url, source.url, deadline)
         with HttpsProxy(
-            deadline=deadline, max_bytes=2 * MAX_VIDEO_BYTES + ytdlp.INSPECT_NETWORK_BYTES, pace=transfer.pace,
+            deadline=deadline, max_bytes=ytdlp.INSPECT_NETWORK_BYTES, pace=transfer.pace,
         ) as proxy:
             ytdlp.save(verified_url, source.identity, stage, source.extension, proxy=proxy, deadline=deadline, transfer=transfer)
     elif source.strategy == "browser":

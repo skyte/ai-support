@@ -52,7 +52,7 @@ class MuxTests(unittest.TestCase):
             video.write_bytes(make_track("video"))
             audio.write_bytes(make_track("audio", offset=4800))
             stage_tracks([(video, ("video",)), (audio, ("audio",))], output, ".mp4",
-                         deadline=monotonic() + 5, max_bytes=1024 * 1024)
+                         deadline=monotonic() + 5)
             with av.open(output) as media:
                 self.assertEqual(len(media.streams.video), 1)
                 self.assertEqual(len(media.streams.audio), 1)
@@ -63,14 +63,11 @@ class MuxTests(unittest.TestCase):
                 self.assertGreater(len(list(media.decode(audio=0))), 0)
                 self.assertGreaterEqual(media.duration, 390_000)
 
-    def test_fails_when_a_selected_track_or_combined_disk_budget_is_missing(self):
+    def test_fails_when_a_selected_track_is_missing(self):
         with TemporaryDirectory() as folder:
             directory = Path(folder)
             video, output = (directory / name for name in ("video", "media"))
             video.write_bytes(make_track("video"))
             with self.assertRaisesRegex(DownloadError, "missing a selected track"):
                 stage_tracks([(video, ("video", "audio"))], output, ".mp4",
-                             deadline=monotonic() + 5, max_bytes=1024 * 1024)
-            with self.assertRaisesRegex(DownloadError, "no space"):
-                stage_tracks([(video, ("video",))], output, ".mp4",
-                             deadline=monotonic() + 5, max_bytes=video.stat().st_size)
+                             deadline=monotonic() + 5)
