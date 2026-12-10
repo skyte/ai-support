@@ -18,6 +18,7 @@ video-downloader = [
     "playwright==1.65.3; sys_platform == 'win32' and platform_machine == 'AMD64'",
 ]
 test = ["coverage>=7.11,<8"]
+package = ["PyInstaller==6.22.3"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

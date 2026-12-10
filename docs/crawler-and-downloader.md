@@ -67,12 +67,35 @@ Keep the initial workflow local and scoped to the submitted page and the resourc
 - Give each job a cancellation and cleanup path. Close browser contexts, stop and reap owned child processes, and release worker references on success, failure, cancellation, and shutdown. Preserve those guarantees when a library call stalls. Stage files in a job-owned area on the destination filesystem, finalize only on success, and clean up partial files on cancellation or failure.
 - Test repeated jobs, cancellation during a download, shutdown during active work, and failure during finalization. Verify that owned processes and temp files are released and existing files survive. Exercise blocked destinations through redirects and secondary requests with controlled fixtures. Verify the user-visible workflow with an end-to-end smoke test before release.
 
-## Packaging traps
+## Build a development package
 
-- Build PyInstaller artifacts on their target operating systems. Define the supported OS versions, architectures, and Linux distributions, then test each combination on clean installations. Bundle the exact browser revision required by Playwright when using Chromium. A packaged Python runtime does not provide Chromium or its platform dependencies automatically. [PyInstaller manual](https://pyinstaller.org/en/stable/) · [Playwright browser dependencies](https://playwright.dev/python/docs/browsers) · [Playwright packaging](https://playwright.dev/python/docs/library#pyinstaller)
-- yt-dlp has a Python API and can also run as a subprocess. For subprocess integration, use its documented structured output and progress options. yt-dlp uses external FFmpeg and ffprobe executables when required. Check extractor-specific runtime requirements before claiming site support. Verify license and notice obligations for the exact Qt modules, FFmpeg build, and other binaries shipped. [yt-dlp documentation](https://github.com/yt-dlp/yt-dlp#dependencies) · [Embedding yt-dlp](https://github.com/yt-dlp/yt-dlp#embedding-yt-dlp) · [Qt licensing](https://doc.qt.io/qt-6/licensing.html) · [FFmpeg licensing](https://ffmpeg.org/legal.html)
-- Plan for Developer ID signing and notarization for a directly distributed macOS release. Verify the actual packaged app, including embedded helpers, on clean target systems. [Apple distribution documentation](https://developer.apple.com/macos/distribution)
+Build on the target OS with native CPython 3.12. The [native packaging workflow](../.github/workflows/package.yml) runs the source suite and artifact smoke on Windows 2025 x64, macOS 15 arm64, and Ubuntu 24.04 x64. These are QA targets. Clean desktop acceptance is required for a supported download.
 
-## Unverified and known gaps
+From the checkout in a fresh virtual environment:
 
-Platform-specific packaging and signing are outside the current release. Before dependency upgrades, use upstream release notes and API docs to confirm support and behavior. Validate security and cleanup through the packaged entry point before claiming a supported packaged release.
+```sh
+python -m pip install ".[video-downloader,test,package]"
+```
+
+On Windows x64, install the matched Chromium headless shell into the build environment. Set the environment variable in the shell that runs Playwright.
+
+```powershell
+$env:PLAYWRIGHT_BROWSERS_PATH = '0'
+python -m playwright install chromium --only-shell
+```
+
+On each target, run `python scripts/package_video_downloader.py`. The artifact and its build inventory and notices archive are written to `dist/`.
+
+| Target | Artifact | Launch |
+| --- | --- | --- |
+| Windows x64 | `ai-support-video-downloader-windows-x64.exe` | Run the executable. Chromium discovery is bundled. |
+| macOS 15 arm64 | `ai-support-video-downloader-macos-arm64.zip` | Extract and launch `Video Downloader.app`. The development bundle is ad hoc signed. |
+| Ubuntu 24.04 x64 | `ai-support-video-downloader-linux-x64.tar.gz` | Extract and run `video-downloader/video-downloader`. Keep the adjacent `_internal` directory. |
+
+Static and yt-dlp discovery are available on all build targets. The Windows executable uses its packaged Playwright driver and Chromium. FFmpeg libraries are included via PyAV. The Linux package needs the system libraries used by [Qt's xcb plugin](https://doc.qt.io/qt-6/linux-requirements.html). Use the Ubuntu package list in the workflow for CI setup. Install `libpython3.12` and `binutils` when building with Ubuntu's system Python.
+
+Run `python scripts/smoke_video_downloader.py --artifact dist/<native-artifact>` with its inventory and notices beside it. On Linux, prefix the command with `xvfb-run -a`. The smoke checks inventory hashes, loads the native Qt plugin, and exchanges worker messages through QProcess. Clean-desktop validation also covers inspect, save, HLS, cancellation and staging cleanup. Windows acceptance includes concurrent transfers under the shared limit and Chromium discovery with an empty browser cache.
+
+Internal QA uploads are available only from a manual run on `main` in a private repository after an authorized maintainer sets the `VIDEO_DOWNLOADER_ARTIFACT_UPLOADS` repository variable to `true`. Artifacts expire after seven days. [GitHub artifact access](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+
+Before public distribution, review the exact shipped Python runtime, [Qt and Shiboken](https://doc.qt.io/qt-6/licensing.html), [PyAV and linked FFmpeg libraries and codecs](https://ffmpeg.org/legal.html), yt-dlp, and the Windows Chromium and Node binaries. The companion archive preserves notices available from the build environment. Verify the complete notice, source availability, and relinking obligations for the chosen distribution, especially Qt in the Windows onefile executable. Verify [Developer ID signing and notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) and Gatekeeper on a clean Mac before distributing a public macOS build.

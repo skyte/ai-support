@@ -1,0 +1,85 @@
+name: Package Video Downloader
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/package.yml'
+      - 'pyproject.toml'
+      - 'LICENSE'
+      - 'packaging/**'
+      - 'scripts/package_video_downloader.py'
+      - 'scripts/smoke_video_downloader.py'
+      - 'src/**'
+      - 'tests/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            runner: windows-2025
+            file: ai-support-video-downloader-windows-x64.exe
+          - target: macos-arm64
+            runner: macos-15
+            file: ai-support-video-downloader-macos-arm64.zip
+          - target: linux-x64
+            runner: ubuntu-24.04
+            file: ai-support-video-downloader-linux-x64.tar.gz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install source and packaging dependencies
+        run: python -m pip install ".[video-downloader,test,package]"
+      - name: Check OpenSSL
+        run: openssl version
+      - name: Install Chromium
+        if: runner.os == 'Windows'
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: '0'
+        run: python -m playwright install chromium --only-shell
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth fonts-dejavu-core libdbus-1-3 libfontconfig1 libglib2.0-0t64 libegl1 libgl1 libx11-xcb1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0
+      - name: Run source tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PLAYWRIGHT_BROWSERS_PATH: '0'
+        run: python -W error -m unittest discover -s tests
+      - name: Build native artifact
+        run: python scripts/package_video_downloader.py
+      - name: Smoke test Windows or macOS artifact
+        if: runner.os != 'Linux'
+        run: python scripts/smoke_video_downloader.py --artifact "dist/${{ matrix.file }}"
+      - name: Smoke test Linux artifact
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python scripts/smoke_video_downloader.py --artifact "dist/${{ matrix.file }}"
+      - name: Upload internal QA artifact
+        if: >-
+          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+          && github.event.repository.private && vars.VIDEO_DOWNLOADER_ARTIFACT_UPLOADS == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ai-support-video-downloader-${{ matrix.target }}
+          path: |
+            dist/${{ matrix.file }}
+            dist/${{ matrix.file }}.build.json
+            dist/${{ matrix.file }}.notices.zip
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
