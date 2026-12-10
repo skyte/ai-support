@@ -44,3 +44,5 @@ On Windows x64, run `python -m playwright install chromium` to enable browser di
 [Native build instructions](../crawler-and-downloader.md) · [Development and tests](../engineering.md)
 
 The project code uses the [MIT License](../../LICENSE).
+
+[Support this project on Ko-fi](https://ko-fi.com/skyte)

@@ -61,6 +61,30 @@ class ExtractorTests(unittest.TestCase):
         self.assertIn("/clip.mp4", self.requests)
         self.assertEqual(self.stage.read_bytes(), self.video)
 
+    def test_native_https_downloader_preserves_extractor_chunk_size(self):
+        chunk_size = 1024**2
+        padding_size = 2 * chunk_size
+        video = self.video + padding_size.to_bytes(4, "big") + b"free" + bytes(padding_size - 8)
+        self._page([dict(self._direct("/clip.mp4"), downloader_options={"http_chunk_size": chunk_size})])
+        ranges = []
+
+        def serve_range(headers):
+            requested = headers.get("Range", "")
+            if not requested.startswith("bytes="):
+                return 400, {}, b""
+            start, end = map(int, requested.removeprefix("bytes=").split("-"))
+            end = min(end + 1, len(video))
+            ranges.append((start, end))
+            return 206, {"Content-Range": f"bytes {start}-{end - 1}/{len(video)}"}, video[start:end]
+
+        self.routes["/clip.mp4"] = serve_range
+        with self._network():
+            self._save(self._inspect())
+        self.assertEqual(self.stage.read_bytes(), video)
+        self.assertEqual(len(ranges), 3)
+        self.assertEqual([start for start, _ in ranges], [0, ranges[0][1], ranges[1][1]])
+        self.assertTrue(all(0 < end - start <= chunk_size for start, end in ranges))
+
     def test_generic_engine_extracts_one_html5_embed(self):
         from ai_support.video_downloader.engine.discovery import _extract_with_proxy
         from ai_support.video_downloader.engine.extractors.yt_dlp import _ProtectedDL
@@ -169,7 +193,7 @@ class ExtractorTests(unittest.TestCase):
     def _save(self, source, transfer=None):
         save_source(source, self.stage, ".mp4", deadline=self.deadline, transfer=transfer or Transfer())
 
-    def _expire(self):
+    def _expire(self, _headers):
         self._page([self._direct("/fresh.mp4")])
         return (410, {}, b"")
 
@@ -200,10 +224,10 @@ class ExtractorTests(unittest.TestCase):
     def _network(self):
         from contextlib import ExitStack
 
-        def handler(path):
+        def handler(path, headers):
             self.requests.append(path)
             route = self.routes.get(path)
-            return route() if callable(route) else route
+            return route(headers) if callable(route) else route
 
         stack = ExitStack()
         self.addCleanup(stack.close)

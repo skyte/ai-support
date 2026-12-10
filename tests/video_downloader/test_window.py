@@ -165,17 +165,39 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
         from PySide6.QtCore import QSettings
         from ai_support.video_downloader.desktop.window import DownloaderWindow
 
+        self.assertFalse(self.window._speed_limit_enabled.isChecked())
+        self.assertFalse(self.window._speed_limit.isEnabled())
         with TemporaryDirectory() as directory:
             with patch("ai_support.video_downloader.desktop.window.QFileDialog.getExistingDirectory", return_value=directory):
                 self.window._browse.click()
+            self.window._speed_limit_enabled.click()
             self.window._speed_limit.setValue(2.4)
+            self.window._speed_limit_enabled.click()
             self.window._max_parallel.setValue(3)
             self.settings.sync()
             reopened = DownloaderWindow(QSettings(self.settings_path, QSettings.Format.IniFormat))
+            self.addCleanup(reopened.close)
             self.assertEqual(Path(reopened._folder.text()), Path(directory))
+            self.assertFalse(reopened._speed_limit_enabled.isChecked())
+            self.assertFalse(reopened._speed_limit.isEnabled())
             self.assertEqual(reopened._speed_limit.value(), 2.4)
             self.assertEqual(reopened._max_parallel.value(), 3)
-            reopened.close()
+            with patch.object(reopened._queue, "set_speed_limit", wraps=reopened._queue.set_speed_limit) as apply_limit:
+                reopened._speed_limit_enabled.click()
+                self.assertTrue(reopened._speed_limit.isEnabled())
+                apply_limit.assert_called_once_with(2_400_000)
+
+    def test_existing_speed_limit_remains_enabled(self):
+        from ai_support.video_downloader.desktop.window import DownloaderWindow
+
+        self.settings.setValue("speed_limit_mb", 2.4)
+        with patch("ai_support.video_downloader.desktop.window.DownloadQueue.set_speed_limit") as apply_limit:
+            reopened = DownloaderWindow(self.settings)
+            self.addCleanup(reopened.close)
+            self.assertTrue(reopened._speed_limit_enabled.isChecked())
+            self.assertTrue(reopened._speed_limit.isEnabled())
+            self.assertEqual(reopened._speed_limit.value(), 2.4)
+            apply_limit.assert_called_once_with(2_400_000)
 
     def test_expired_selection_with_no_matching_source_never_publishes(self):
         body = b"\x00\x00\x00\x18ftypisom" + b"fixture"
@@ -218,6 +240,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
                 "/video.mp4": ("video/mp4", video),
             })
             self.window._folder.setText(directory)
+            self.window._speed_limit_enabled.click()
             self.window._speed_limit.setValue(0.10)
             self.window._url.setText("http://page.example/")
             self.window._inspect.click()
@@ -436,7 +459,7 @@ print('{"downloaded": true}', flush=True)
         requested = []
         expired = False
 
-        def replay(path):
+        def replay(path, _headers):
             nonlocal expired
             requested.append(path)
             if path == "/":
@@ -479,7 +502,7 @@ print('{"downloaded": true}', flush=True)
 
         ready = Event()
 
-        def replay(path):
+        def replay(path, _headers):
             if path == "/":
                 return 200, {"Content-Type": "text/html"}, b"<script>fetch('/chromium-ready')</script>"
             if path == "/chromium-ready":
@@ -573,6 +596,7 @@ print('{"downloaded": true}', flush=True)
             }, gates=tuple(f"/{source}" for source in sources))
             self._inspect_page("http://page.example/")
             self.window._max_parallel.setValue(2)
+            self.window._speed_limit_enabled.click()
             self.window._speed_limit.setValue(0.10)
             outputs = [folder / f"result-{i}.mp4" for i in range(2)]
             for index, output in enumerate(outputs):
@@ -592,7 +616,7 @@ print('{"downloaded": true}', flush=True)
             output = folder / "unlimited.mp4"
             self._enqueue(output)
             self._wait_for(lambda: bool(self.window._table.item(2, 4).text()), "transfer in progress")
-            self.window._speed_limit.setValue(0)
+            self.window._speed_limit_enabled.click()
             self._wait_until_idle(seconds=5)
             self.assertEqual(output.read_bytes(), body)
 

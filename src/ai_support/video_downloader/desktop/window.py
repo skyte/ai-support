@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from PySide6.QtCore import QSettings, QStandardPaths, QTimer, Qt, QUrl
 from PySide6.QtGui import QCloseEvent, QDesktopServices
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -29,8 +30,11 @@ from PySide6.QtWidgets import (
 from ai_support.crawler.public_http import MAX_URL_LENGTH
 
 from .desktop_job import DesktopJob, JobResult
-from ..job_policy import INSPECT_SECONDS, MAX_RATE, MB_BYTES
+from ..job_policy import INSPECT_SECONDS, MAX_RATE, MB_BYTES, MIN_RATE
 from .queue import DownloadQueue, DownloadRequest
+
+
+_DEFAULT_SPEED_LIMIT_MB = 5.0
 
 
 @dataclass
@@ -88,16 +92,21 @@ class DownloaderWindow(QWidget):
         folder_row = QHBoxLayout()
         folder_row.addWidget(self._folder)
         folder_row.addWidget(self._browse)
+        saved_speed = self._settings.value("speed_limit_mb", 0.0, type=float)
+        self._speed_limit_enabled = QCheckBox("Limit total download &speed")
+        self._speed_limit_enabled.setChecked(
+            self._settings.value("speed_limit_enabled", saved_speed > 0, type=bool),
+        )
         self._speed_limit = QDoubleSpinBox()
-        self._speed_limit.setRange(0, MAX_RATE / MB_BYTES)
         self._speed_limit.setDecimals(2)
+        self._speed_limit.setRange(MIN_RATE / MB_BYTES, MAX_RATE / MB_BYTES)
         self._speed_limit.setSingleStep(0.1)
         self._speed_limit.setSuffix(" MB/s")
-        self._speed_limit.setSpecialValueText("Unlimited")
-        self._speed_limit.setValue(self._settings.value("speed_limit_mb", 0.0, type=float))
+        self._speed_limit.setAccessibleName("Total download speed limit")
+        self._speed_limit.setValue(saved_speed if saved_speed > 0 else _DEFAULT_SPEED_LIMIT_MB)
         preferences = QFormLayout()
         preferences.addRow(folder_label, folder_row)
-        preferences.addRow("Total download &speed limit", self._speed_limit)
+        preferences.addRow(self._speed_limit_enabled, self._speed_limit)
         self._max_parallel = QSpinBox()
         self._max_parallel.setRange(1, 4)
         self._max_parallel.setKeyboardTracking(False)
@@ -107,7 +116,7 @@ class DownloaderWindow(QWidget):
             cap = 1
         self._max_parallel.setValue(cap if 1 <= cap <= 4 else 1)
         self._queue = DownloadQueue(self._max_parallel.value(), self)
-        self._queue.set_speed_limit(round(self._speed_limit.value() * MB_BYTES))
+        self._queue.set_speed_limit(self._effective_speed_limit())
         self._queue.changed.connect(self._queue_changed)
         self._queue.started.connect(lambda row_id: self._set_row(row_id, "Downloading…"))
         self._queue.cancelling.connect(lambda row_id: self._set_row(row_id, "Cancelling…"))
@@ -148,6 +157,7 @@ class DownloaderWindow(QWidget):
         self._media.currentIndexChanged.connect(self._show_source_details)
         self._download.clicked.connect(self._save_video)
         self._browse.clicked.connect(self._choose_folder)
+        self._speed_limit_enabled.toggled.connect(self._set_speed_limit)
         self._speed_limit.valueChanged.connect(self._set_speed_limit)
         self._cancel.clicked.connect(lambda: self._stop_job("Cancelled."))
         self._cancel_download.clicked.connect(self._cancel_selected)
@@ -202,7 +212,8 @@ class DownloaderWindow(QWidget):
         self._media.setEnabled(composing and self._media.count() > 0)
         self._download.setEnabled(self._media.isEnabled())
         self._browse.setEnabled(not self._closing)
-        self._speed_limit.setEnabled(not self._closing)
+        self._speed_limit_enabled.setEnabled(not self._closing)
+        self._update_speed_limit_editor()
         self._max_parallel.setEnabled(not self._closing)
         self._cancel.setEnabled(busy and not self._closing)
         self._update_download_actions()
@@ -261,9 +272,17 @@ class DownloaderWindow(QWidget):
         self._settings.setValue("max_parallel_downloads", cap)
         self._queue.set_limit(cap)
 
-    def _set_speed_limit(self, speed_mb: float) -> None:
-        self._settings.setValue("speed_limit_mb", speed_mb)
-        self._queue.set_speed_limit(round(speed_mb * MB_BYTES))
+    def _effective_speed_limit(self) -> int:
+        return round(self._speed_limit.value() * MB_BYTES) if self._speed_limit_enabled.isChecked() else 0
+
+    def _update_speed_limit_editor(self) -> None:
+        self._speed_limit.setEnabled(not self._closing and self._speed_limit_enabled.isChecked())
+
+    def _set_speed_limit(self) -> None:
+        self._settings.setValue("speed_limit_enabled", self._speed_limit_enabled.isChecked())
+        self._settings.setValue("speed_limit_mb", self._speed_limit.value())
+        self._update_speed_limit_editor()
+        self._queue.set_speed_limit(self._effective_speed_limit())
 
     def _queue_changed(self) -> None:
         running, queued = self._queue.counts

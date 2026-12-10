@@ -25,7 +25,7 @@ def tls_fixture(handler):
             self.do_HEAD()
 
         def do_HEAD(self):
-            response = handler(self.path)
+            response = handler(self.path, self.headers)
             status, headers, body = response or (404, {}, b"")
             headers = dict(headers)
             headers.setdefault("Content-Length", str(len(body)))

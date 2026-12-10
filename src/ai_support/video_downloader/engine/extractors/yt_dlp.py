@@ -36,6 +36,8 @@ _CODECS = {
     ".webm": ({"vp8", "vp9", "vp09", "av01", "av1"}, {"opus", "vorbis"}),
 }
 _LIVE_STATES = {"is_live", "is_upcoming", "post_live"}
+_MIN_HTTP_CHUNK_SIZE = 1024**2
+_MAX_HTTP_CHUNK_SIZE = 16 * 1024**2
 
 
 @dataclass(frozen=True)
@@ -247,7 +249,15 @@ def _format(fmt: dict, info: dict) -> dict | None:
         "height", "width", "fps", "language", "abr", "filesize", "filesize_approx", "tbr", "format_index",
         "extra_param_to_segment_url",
     )
-    return {**{field: fmt[field] for field in fields if field in fmt}, "protocol": protocol, "format_id": format_id}
+    normalized = {field: fmt[field] for field in fields if field in fmt}
+    normalized.update(protocol=protocol, format_id=format_id)
+    options = fmt.get("downloader_options")
+    if protocol == "https" and isinstance(options, dict):
+        # Native HttpFD uses this hint for servers that deliver bounded ranges faster.
+        chunk_size = options.get("http_chunk_size")
+        if type(chunk_size) is int and _MIN_HTTP_CHUNK_SIZE <= chunk_size <= _MAX_HTTP_CHUNK_SIZE:
+            normalized["downloader_options"] = {"http_chunk_size": chunk_size}
+    return normalized
 
 
 def _track_kinds(fmt: dict) -> tuple[str, ...]:

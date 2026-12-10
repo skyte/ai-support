@@ -100,7 +100,7 @@ class BrowserTests(unittest.TestCase):
 
     @contextmanager
     def _fixture(self, routes, hits=None):
-        def handler(path):
+        def handler(path, _headers):
             if hits is not None:
                 hits.append(path)
             return routes.get(path)
