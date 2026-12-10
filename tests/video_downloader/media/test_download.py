@@ -6,9 +6,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from ai_support.crawler.public_http import HttpStatusError
-from ai_support.video_downloader import DownloadError
-from ai_support.video_downloader.media.download import download_to_stage
+from skyte_tools.crawler.public_http import HttpStatusError
+from skyte_tools.video_downloader import DownloadError
+from skyte_tools.video_downloader.media.download import download_to_stage
 
 from http_fixture import FixtureSocket, resolved_ipv4, response_bytes
 
@@ -100,7 +100,7 @@ class DownloadTests(unittest.TestCase):
 
     def test_desktop_worker_reports_blocked_destination_without_qt(self):
         result = subprocess.run(
-            [sys.executable, "-m", "ai_support.video_downloader", "--worker"],
+            [sys.executable, "-m", "skyte_tools.video_downloader", "--worker"],
             input=json.dumps({"action": "inspect", "url": "http://127.0.0.1/"}),
             capture_output=True,
             text=True,

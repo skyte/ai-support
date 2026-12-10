@@ -9,8 +9,8 @@ if not find_spec("av"):
 
 import av
 
-from ai_support.video_downloader import DownloadError
-from ai_support.video_downloader.media.mux import stage_tracks
+from skyte_tools.video_downloader import DownloadError
+from skyte_tools.video_downloader.media.mux import stage_tracks
 
 from ..media_fixture import make_track
 

@@ -4,9 +4,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from ai_support.crawler import DestinationBlocked, read_page
-from ai_support.video_downloader import DownloadError
-from ai_support.video_downloader.media.download import download_to_stage
+from skyte_tools.crawler import DestinationBlocked, read_page
+from skyte_tools.video_downloader import DownloadError
+from skyte_tools.video_downloader.media.download import download_to_stage
 
 from http_fixture import FixtureSocket, resolved_ipv4, response_bytes
 from ..media_fixture import make_video

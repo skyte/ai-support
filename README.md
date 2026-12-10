@@ -1,4 +1,4 @@
-# AI Support
+# Skyte Tools
 
 Independent desktop tools and reusable libraries.
 

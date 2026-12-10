@@ -5,9 +5,9 @@ from time import monotonic
 import unittest
 from unittest.mock import patch
 
-from ai_support.crawler import DestinationBlocked
-from ai_support.video_downloader.network.egress import EngineUnavailable, HttpsProxy
-from ai_support.video_downloader.job_policy import WINDOWS_BROWSER
+from skyte_tools.crawler import DestinationBlocked
+from skyte_tools.video_downloader.network.egress import EngineUnavailable, HttpsProxy
+from skyte_tools.video_downloader.job_policy import WINDOWS_BROWSER
 
 from tls_fixture import mapped_network, tls_fixture
 
@@ -16,7 +16,7 @@ if not WINDOWS_BROWSER or not find_spec("playwright"):
 
 from playwright.sync_api import Error as BrowserError
 
-from ai_support.video_downloader.engine.extractors.browser import browser_context, inspect
+from skyte_tools.video_downloader.engine.extractors.browser import browser_context, inspect
 from ...media_fixture import make_video
 
 URL = "https://video.fixture/"

@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path, PurePosixPath
+import plistlib
 import posixpath
 import shutil
 import signal
@@ -15,6 +16,7 @@ from time import monotonic, sleep
 from zipfile import ZipFile
 
 from package_video_downloader import LINUX, MACOS, WINDOWS, Target, native_target, sha256
+from skyte_tools import __version__
 
 STARTUP_SECONDS = 45
 
@@ -90,6 +92,10 @@ def extract(artifact: Path, target: Target, directory: Path) -> Path:
     executable = bundle / target.program
     require(executable.is_file() and os.access(executable, os.X_OK), "The bundled executable is missing or not runnable.")
     if target is MACOS:
+        with (bundle / "Contents" / "Info.plist").open("rb") as stream:
+            info = plistlib.load(stream)
+        for key in ("CFBundleShortVersionString", "CFBundleVersion"):
+            require(info.get(key) == __version__, f"Unexpected macOS bundle version in {key}.")
         check = subprocess.check_output(["lipo", "-archs", str(executable)], text=True, timeout=10)
         require(check.strip() == "arm64", f"Unexpected macOS architecture: {check.strip()}")
         subprocess.run(["codesign", "--verify", "--deep", "--strict", str(bundle)], check=True, timeout=30)
@@ -134,7 +140,7 @@ def check_gui(executable: Path, target: Target, directory: Path, env: dict[str, 
         process_tree = None
         try:
             if target is WINDOWS and process.poll() is None:
-                from ai_support.video_downloader.desktop.job_process import JobProcess
+                from skyte_tools.video_downloader.desktop.job_process import JobProcess
 
                 process_tree = JobProcess(process.pid)
             deadline = monotonic() + STARTUP_SECONDS

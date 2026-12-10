@@ -12,7 +12,7 @@ Find and save videos from public web pages.
 
 ## Downloads
 
-[Download from GitHub Releases](https://github.com/skyte/ai-support/releases)
+[Download from GitHub Releases](https://github.com/skyte/skyte-tools/releases)
 
 Open a published release and choose the file for your platform under **Assets**.
 
@@ -38,7 +38,7 @@ Use Python 3.12 or newer in a desktop environment.
 
 ```sh
 python -m pip install ".[video-downloader]"
-python -m ai_support.video_downloader
+python -m skyte_tools.video_downloader
 ```
 
 On Windows x64, run `python -m playwright install chromium` to enable browser discovery from source.

@@ -6,8 +6,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from ai_support.video_downloader import DownloadError
-from ai_support.video_downloader.network.egress import HttpsProxy, proxy_environment
+from skyte_tools.video_downloader import DownloadError
+from skyte_tools.video_downloader.network.egress import HttpsProxy, proxy_environment
 
 from http_fixture import resolved_ipv4
 

@@ -86,6 +86,6 @@ Before public distribution, review the exact shipped Python runtime, [Qt and Shi
 
 ## Publish binaries on GitHub
 
-Create a draft in [GitHub Releases](https://github.com/skyte/ai-support/releases) with a version tag that points to the exact source commit recorded by the builds. Attach the native file, its `.build.json` inventory and its `.notices.zip` archive for each platform in that release. Include any additional license and corresponding source materials required for those exact bundles.
+Create a draft in [GitHub Releases](https://github.com/skyte/skyte-tools/releases) with a version tag that points to the exact source commit recorded by the builds. Attach the native file, its `.build.json` inventory and its `.notices.zip` archive for each platform in that release. Include any additional license and corresponding source materials required for those exact bundles.
 
 Publish the release after verifying the attached checksums and completing the clean-desktop and distribution checks above for the included platforms. Users can choose their platform's file under **Assets** from the [Skyte Video Downloader README](README.md#downloads). [GitHub release documentation](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)

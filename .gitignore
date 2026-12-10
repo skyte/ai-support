@@ -4,5 +4,5 @@ __pycache__/
 build/
 dist/
 /htmlcov/
-.ai-support-*/
+.skyte-tools-*/
 /.agents/.tmp/

@@ -3,7 +3,7 @@ from unittest.mock import patch
 import socket
 import ssl
 
-from ai_support.crawler import CrawlError, DestinationBlocked, MediaCandidate, read_page
+from skyte_tools.crawler import CrawlError, DestinationBlocked, MediaCandidate, read_page
 
 from http_fixture import FixtureSocket, resolved_ipv4, response_bytes
 

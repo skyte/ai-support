@@ -12,7 +12,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
 
 def main() -> int:
-    with TemporaryDirectory(prefix="ai-support-coverage-") as directory:
+    with TemporaryDirectory(prefix="skyte-tools-coverage-") as directory:
         coverage = Coverage(
             config_file=str(REPOSITORY_ROOT / "pyproject.toml"),
             data_file=str(Path(directory) / ".coverage"),
@@ -38,7 +38,7 @@ def main() -> int:
                 summary.writelines((header, separator, *rows))
         else:
             report_dir = REPOSITORY_ROOT / "htmlcov"
-            coverage.html_report(directory=str(report_dir), title="AI Support Coverage", skip_empty=True)
+            coverage.html_report(directory=str(report_dir), title="Skyte Tools Coverage", skip_empty=True)
             print(f"HTML report: {report_dir / 'index.html'}")
 
     return 0 if result.wasSuccessful() else 1

@@ -3,8 +3,8 @@ from http.client import HTTPResponse
 from time import monotonic
 import unittest
 
-from ai_support.video_downloader.job_policy import DOWNLOAD_IDLE_SECONDS, MIN_RATE
-from ai_support.video_downloader.media.transfer import Transfer
+from skyte_tools.video_downloader.job_policy import DOWNLOAD_IDLE_SECONDS, MIN_RATE
+from skyte_tools.video_downloader.media.transfer import Transfer
 
 from http_fixture import FixtureSocket, response_bytes
 

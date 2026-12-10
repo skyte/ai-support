@@ -3,7 +3,7 @@
 import os
 import sys
 
-from ai_support.video_downloader.__main__ import main
+from skyte_tools.video_downloader.__main__ import main
 
 
 if __name__ == "__main__":

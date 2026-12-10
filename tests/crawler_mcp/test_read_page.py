@@ -6,9 +6,9 @@ from time import monotonic
 import unittest
 from unittest.mock import patch
 
-from ai_support.crawler import CrawlError, Page
-from ai_support.crawler.public_http import HttpStatusError
-from ai_support.crawler_mcp.worker import read
+from skyte_tools.crawler import CrawlError, Page
+from skyte_tools.crawler.public_http import HttpStatusError
+from skyte_tools.crawler_mcp.worker import read
 
 from http_fixture import FixtureSocket, resolved_ipv4, response_bytes
 from tls_fixture import mapped_network, tls_fixture
@@ -49,7 +49,7 @@ class PageResultTests(unittest.TestCase):
         self.assertEqual(raised.exception.status, 429)
 
     def test_reads_reddit_embed_when_the_post_page_has_no_text(self):
-        with patch("ai_support.crawler_mcp.worker.read_page", side_effect=[
+        with patch("skyte_tools.crawler_mcp.worker.read_page", side_effect=[
             Page(REDDIT_POST, "Reddit", "", ()),
             Page(REDDIT_EMBED, "Embed", "The public post text", ()),
         ]) as read_page:
@@ -62,7 +62,7 @@ class PageResultTests(unittest.TestCase):
         self.assertEqual(result["source"], "reddit_embed")
 
     def test_reads_public_embed_when_the_post_page_returns_forbidden(self):
-        with patch("ai_support.crawler_mcp.worker.read_page", side_effect=[
+        with patch("skyte_tools.crawler_mcp.worker.read_page", side_effect=[
             HttpStatusError(403, "The server returned HTTP 403."),
             Page(REDDIT_EMBED, "Embed", "The public post text", ()),
         ]):
@@ -75,7 +75,7 @@ class PageResultTests(unittest.TestCase):
             with (
                 self.subTest(status=status),
                 patch(
-                    "ai_support.crawler_mcp.worker.read_page",
+                    "skyte_tools.crawler_mcp.worker.read_page",
                     side_effect=HttpStatusError(status, f"The server returned HTTP {status}."),
                 ) as read_page,
             ):
@@ -85,7 +85,7 @@ class PageResultTests(unittest.TestCase):
 
     def test_reports_empty_text_when_there_is_no_public_embed(self):
         url = "https://www.reddit.com.fixture.example/r/fixture/comments/abc123/post_title/"
-        with patch("ai_support.crawler_mcp.worker.read_page", return_value=Page(url, "Fixture", "", ())) as read_page:
+        with patch("skyte_tools.crawler_mcp.worker.read_page", return_value=Page(url, "Fixture", "", ())) as read_page:
             with self.assertRaisesRegex(CrawlError, "no readable text"):
                 read(url, "static", 500)
         read_page.assert_called_once()
@@ -98,7 +98,7 @@ class McpProtocolTests(unittest.IsolatedAsyncioTestCase):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
 
-        config = StdioServerParameters(command=sys.executable, args=["-m", "ai_support.crawler_mcp"])
+        config = StdioServerParameters(command=sys.executable, args=["-m", "skyte_tools.crawler_mcp"])
         with anyio.fail_after(15):
             async with stdio_client(config) as (source, sink), ClientSession(source, sink) as session:
                 await session.initialize()
@@ -125,7 +125,7 @@ class RenderedPageTests(unittest.TestCase):
                 self.skipTest("Install full Chromium for the rendered page tests")
 
     def test_renders_javascript_with_native_browser_identity_and_checks_tls(self):
-        from ai_support.crawler.rendered_page import open_browser_context, read_rendered_page
+        from skyte_tools.crawler.rendered_page import open_browser_context, read_rendered_page
 
         user_agents = []
 
@@ -144,7 +144,7 @@ class RenderedPageTests(unittest.TestCase):
 
             # The fixture uses a temporary self-signed certificate.
             context = partial(open_browser_context, ignore_https_errors=True)
-            with patch("ai_support.crawler.rendered_page.open_browser_context", context):
+            with patch("skyte_tools.crawler.rendered_page.open_browser_context", context):
                 result = read("https://video.fixture/", "browser", 500)
 
         self.assertEqual(result["title"], "Rendered fixture")
@@ -160,8 +160,8 @@ class RenderedPageTests(unittest.TestCase):
             return Page(REDDIT_POST, "", block_text[:max_chars], ())
 
         with (
-            patch("ai_support.crawler.rendered_page.read_rendered_page", side_effect=rendered_page),
-            patch("ai_support.crawler_mcp.worker.read_page", side_effect=HttpStatusError(404, "HTTP 404.")) as read_embed,
+            patch("skyte_tools.crawler.rendered_page.read_rendered_page", side_effect=rendered_page),
+            patch("skyte_tools.crawler_mcp.worker.read_page", side_effect=HttpStatusError(404, "HTTP 404.")) as read_embed,
         ):
             with self.assertRaisesRegex(CrawlError, r"network security.*public embed.*404"):
                 read(REDDIT_POST, "browser", 1)

@@ -10,12 +10,12 @@ Install the local MCP server in the Python environment the client will use.
 python -m pip install -e ".[crawler-mcp]"
 ```
 
-Set the client's stdio command to that Python executable and pass `-m ai_support.crawler_mcp`. This Codex example uses a Windows virtual environment.
+Set the client's stdio command to that Python executable and pass `-m skyte_tools.crawler_mcp`. This Codex example uses a Windows virtual environment.
 
 ```toml
 [mcp_servers.page-crawler]
-command = 'C:\path\to\ai-support\.venv\Scripts\python.exe'
-args = ["-m", "ai_support.crawler_mcp"]
+command = 'C:\path\to\skyte-tools\.venv\Scripts\python.exe'
+args = ["-m", "skyte_tools.crawler_mcp"]
 tool_timeout_sec = 45
 ```
 
@@ -37,7 +37,7 @@ When a Reddit post permalink returns no readable text or refuses access, the cra
 Install the base package with `python -m pip install -e .`. The library uses the Python standard library.
 
 ```python
-from ai_support.crawler import read_page
+from skyte_tools.crawler import read_page
 
 page = read_page("https://example.com/")
 print(page.title, page.text)

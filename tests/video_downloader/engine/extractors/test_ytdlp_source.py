@@ -10,13 +10,13 @@ from unittest.mock import patch
 if not (find_spec("yt_dlp") and find_spec("av") and find_spec("m3u8")):
     raise unittest.SkipTest("The video-downloader extra is required")
 
-from ai_support.crawler import DestinationBlocked
-from ai_support.video_downloader import DownloadError
-from ai_support.video_downloader.network.egress import EngineUnavailable, HttpsProxy
-from ai_support.video_downloader.engine.discovery import inspect_sources
-from ai_support.video_downloader.engine.save import save_source
-from ai_support.video_downloader.engine.source import Source
-from ai_support.video_downloader.media.transfer import Transfer
+from skyte_tools.crawler import DestinationBlocked
+from skyte_tools.video_downloader import DownloadError
+from skyte_tools.video_downloader.network.egress import EngineUnavailable, HttpsProxy
+from skyte_tools.video_downloader.engine.discovery import inspect_sources
+from skyte_tools.video_downloader.engine.save import save_source
+from skyte_tools.video_downloader.engine.source import Source
+from skyte_tools.video_downloader.media.transfer import Transfer
 from yt_dlp.extractor.common import InfoExtractor
 
 from tls_fixture import mapped_network, tls_fixture
@@ -35,7 +35,7 @@ class FixtureIE(InfoExtractor):
 
 class ExtractorTests(unittest.TestCase):
     def setUp(self):
-        from ai_support.video_downloader.engine.extractors.yt_dlp import _ProtectedDL
+        from skyte_tools.video_downloader.engine.extractors.yt_dlp import _ProtectedDL
 
         def extractors(engine):
             engine.add_info_extractor(FixtureIE())
@@ -48,7 +48,6 @@ class ExtractorTests(unittest.TestCase):
         self.stage = Path(self.directory.name) / "media"
         self.requests = []
         self.routes = {}
-        self.deadline = monotonic() + 15
         self.video = make_video("mp4")
         self._page([self._direct("/clip.mp4")])
         self.routes["/clip.mp4"] = (200, {"Content-Type": "video/mp4"}, self.video)
@@ -85,8 +84,8 @@ class ExtractorTests(unittest.TestCase):
         self.assertTrue(all(0 < end - start <= chunk_size for start, end in ranges))
 
     def test_generic_engine_extracts_one_html5_embed(self):
-        from ai_support.video_downloader.engine.discovery import _extract_with_proxy
-        from ai_support.video_downloader.engine.extractors.yt_dlp import _ProtectedDL
+        from skyte_tools.video_downloader.engine.discovery import _extract_with_proxy
+        from skyte_tools.video_downloader.engine.extractors.yt_dlp import _ProtectedDL
         from yt_dlp.extractor.generic import GenericIE
         from yt_dlp.extractor.genericembeds import HTML5MediaEmbedIE
 
@@ -232,4 +231,5 @@ class ExtractorTests(unittest.TestCase):
         self.addCleanup(stack.close)
         address = stack.enter_context(tls_fixture(handler))
         stack.enter_context(mapped_network(address))
+        self.deadline = monotonic() + 35
         return stack

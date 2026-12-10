@@ -5,13 +5,13 @@ from time import monotonic
 import unittest
 from unittest.mock import patch
 
-from ai_support.crawler import DestinationBlocked, MediaCandidate, Page
-from ai_support.crawler.public_http import HttpStatusError
-from ai_support.video_downloader import DownloadError
-from ai_support.video_downloader.engine.discovery import inspect_sources
-from ai_support.video_downloader.engine.save import save_source
-from ai_support.video_downloader.engine.source import Source
-from ai_support.video_downloader.media.transfer import Transfer
+from skyte_tools.crawler import DestinationBlocked, MediaCandidate, Page
+from skyte_tools.crawler.public_http import HttpStatusError
+from skyte_tools.video_downloader import DownloadError
+from skyte_tools.video_downloader.engine.discovery import inspect_sources
+from skyte_tools.video_downloader.engine.save import save_source
+from skyte_tools.video_downloader.engine.source import Source
+from skyte_tools.video_downloader.media.transfer import Transfer
 
 
 PAGE = "https://player.example/videos/abc/clip/"
@@ -31,7 +31,7 @@ class SourceTests(unittest.TestCase):
         self.source = Source(PAGE, OLD, "player", "mp4")
         for name in ("download_to_stage", "read_page", "find_player_source"):
             module = "save" if name == "download_to_stage" else "discovery"
-            patcher = patch(f"ai_support.video_downloader.engine.{module}.{name}")
+            patcher = patch(f"skyte_tools.video_downloader.engine.{module}.{name}")
             self.addCleanup(patcher.stop)
             setattr(self, name, patcher.start())
         self.read_page.return_value = Page(PAGE, "Clip", "", ())
@@ -88,7 +88,7 @@ class SourceTests(unittest.TestCase):
     def test_worker_recipe_is_bounded_and_round_trips(self):
         long_url = "https://player.example/" + "😀" * 5200
         self.read_page.return_value = Page(PAGE, "x" * 10000, "", (MediaCandidate(long_url, "video/mp4"),))
-        with patch("ai_support.video_downloader.engine.metadata._probe_file", return_value=(None, None)):
+        with patch("skyte_tools.video_downloader.engine.metadata._probe_file", return_value=(None, None)):
             rows = inspect_sources(PAGE, self.deadline)["media"]
         self.assertEqual(len(rows), 1)
         self.assertEqual(Source.from_command(rows[0]["recipe"]).url, NEW)

@@ -65,4 +65,9 @@ else:
         name="skyte-video-downloader", upx=False,
     )
     if macos:
-        app = BUNDLE(app, name="Skyte Video Downloader.app", bundle_identifier="io.github.skyte.video-downloader")
+        from skyte_tools import __version__
+
+        app = BUNDLE(
+            app, name="Skyte Video Downloader.app", bundle_identifier="io.github.skyte.video-downloader",
+            version=__version__, info_plist={"CFBundleVersion": __version__},
+        )

@@ -5,8 +5,8 @@ from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 import unittest
 
-from ai_support.video_downloader.desktop.job_process import JobProcess
-from ai_support.video_downloader.job_policy import WINDOWS_BROWSER
+from skyte_tools.video_downloader.desktop.job_process import JobProcess
+from skyte_tools.video_downloader.job_policy import WINDOWS_BROWSER
 
 
 @unittest.skipUnless(WINDOWS_BROWSER, "Windows x64 is required")

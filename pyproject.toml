@@ -3,8 +3,8 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ai-support"
-version = "0.1.0"
+name = "skyte-tools"
+dynamic = ["version"]
 description = "Independent desktop tools and reusable website reading"
 requires-python = ">=3.12"
 readme = "README.md"
@@ -24,11 +24,14 @@ video-downloader = [
 test = ["coverage>=7.11,<8"]
 package = ["PyInstaller==6.22.3"]
 
+[tool.setuptools.dynamic]
+version = {attr = "skyte_tools.__version__"}
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.coverage.run]
 branch = true
-source_pkgs = ["ai_support"]
+source_pkgs = ["skyte_tools"]
 patch = ["subprocess"]
 relative_files = true

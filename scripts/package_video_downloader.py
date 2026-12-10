@@ -14,6 +14,8 @@ import sysconfig
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from skyte_tools import __version__
+
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 
@@ -102,7 +104,7 @@ def write_notices(output: Path, packages: list[str], chromium: Path | None, open
         if python_license is not None:
             notices.write(python_license, f"cpython/{python_license.name}")
         if (ROOT / "LICENSE").is_file():
-            notices.write(ROOT / "LICENSE", "ai-support/LICENSE")
+            notices.write(ROOT / "LICENSE", "skyte-tools/LICENSE")
         if openssl is not None:
             notices.write(openssl, "openssl/copyright")
             apache = Path("/usr/share/common-licenses/Apache-2.0")
@@ -140,6 +142,7 @@ def write_inventory(artifact: Path, target: Target, source: dict, frozen: Path) 
     notice_files = write_notices(notices, packages, shell, openssl)
     manifest = {
         "source": source,
+        "version": __version__,
         "operating_system": platform.platform(),
         "architecture": platform.machine(),
         "linux_release": platform.freedesktop_os_release().get("PRETTY_NAME") if target is LINUX else None,
