@@ -5,7 +5,7 @@ description: "Create a concrete, production-ready implementation plan engineered
 
 # Create Plan for Review
 
-Work read-only on source code during planning. Produce a proportional, code-verified implementation plan that is immediately executable via `execute-my-plan` and designed to survive `repository-code-review` with minimal or zero material findings. Do not edit application or documentation files unless explicitly asked to write the plan file to disk.
+Keep application code and project documentation read-only during planning. Produce a proportional, code-verified implementation plan that is immediately executable via `execute-my-plan` and designed to survive `repository-code-review` with minimal or zero material findings.
 
 ## 1\. Load Review Criteria (Single Source of Truth)
 
@@ -60,6 +60,8 @@ Fold localized fixes directly into the plan steps. If the red-team pass uncovers
 
 ## 5\. Plan Output Format (`execute-my-plan`\-Compatible)
 
+By default, save the finished plan as Markdown at `.agents/.tmp/<topic>-plan.md` under the repository root. Create the directory if needed and choose an unused filename. Keep it out of commits and give the user its exact path for `execute-my-plan`. Honor an explicit request for another location or a chat-only plan.
+
 Structure the final plan so `execute-my-plan` can execute it step by step with zero ambiguity:
 
 1. **Header:**
@@ -68,7 +70,7 @@ Structure the final plan so `execute-my-plan` can execute it step by step with z
    - **Infrastructure & major structural impact:** explicitly list any new backing services, deployables, topology/trust-boundary changes, breaking migrations/contracts, or superseded ADRs (with confirmation status) — or write `None`. Never let high-impact changes hide inside step details.
    - **Verified design decisions & constraints:** key decisions settled upfront and any verified invariants/ADRs the change must preserve or supersede.
    - **Commit rule:** *Never include Copilot mentions or Copilot co-author trailers in Git commit messages. Match the repository's existing commit style; create one cohesive commit per logical step (and per affected repository in multi-repo workspaces).*
-   - **Plan cleanup rule:** state explicitly whether the plan file (if written to disk) should be deleted or kept after completion and verification.
+   - **Plan cleanup rule:** for a saved plan, instruct `execute-my-plan` to delete this plan file after all steps are complete, final verification passes, and any required commits are made. Keep the file if execution is incomplete or verification fails, or if the user explicitly asks to keep it.
 2. **Dependency-ordered steps (`Step 1` .. `Step N`):** For each step, specify:
    - **Objective, dependencies & estimated effort (`XXS`–`XXL`)** (only true prerequisites; T-shirt size reflecting code scope, repo fan-out, and build/test weight).
    - **Exact affected files** grouped by repository/module (source, config, migrations, provisioners, tests, and directly affected docs/flow cards/ADRs).
