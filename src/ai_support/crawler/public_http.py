@@ -1,10 +1,10 @@
 """Bounded public HTTP transport shared by page reading and media downloads."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException, HTTPResponse
-from ipaddress import IPv4Address, IPv6Address, ip_address
+from ipaddress import IPv4Address, IPv6Address, IPv6Network, ip_address
 import re
 import socket
 import ssl
@@ -16,6 +16,7 @@ _MAX_REDIRECTS = 5
 _REDIRECTS = {301, 302, 303, 307, 308}
 _IO_TIMEOUT = 8.0
 _CHUNK_SIZE = 64 * 1024
+_TRANSLATION_NETWORKS = (IPv6Network("64:ff9b::/96"), IPv6Network("64:ff9b:1::/48"))
 
 
 class CrawlError(Exception):
@@ -77,6 +78,15 @@ def _parse_target(url: str) -> _Target:
     except (ValueError, UnicodeError):
         raise DestinationBlocked("Enter a valid public HTTP or HTTPS URL.") from None
 
+    host, authority = _normalize_host(host)
+    path = quote(parts.path or "/", safe="/%:@!$&'()*+,;=-._~")
+    query = quote(parts.query, safe="/?%:@!$&'()*+,;=-._~")
+    resource = urlunsplit(("", "", path, query, ""))
+    canonical_url = urlunsplit((parts.scheme, authority, path, query, ""))
+    return _Target(canonical_url, host, authority, resource, default_port, parts.scheme == "https")
+
+
+def _normalize_host(host: str) -> tuple[str, str]:
     if ":" in host:
         try:
             host = str(IPv6Address(host))
@@ -87,28 +97,47 @@ def _parse_target(url: str) -> _Target:
         if not re.fullmatch(r"[a-zA-Z0-9._-]+", host):
             raise DestinationBlocked("Enter a valid public hostname.")
         authority = host
-    path = quote(parts.path or "/", safe="/%:@!$&'()*+,;=-._~")
-    query = quote(parts.query, safe="/?%:@!$&'()*+,;=-._~")
-    resource = urlunsplit(("", "", path, query, ""))
-    canonical_url = urlunsplit((parts.scheme, authority, path, query, ""))
-    return _Target(canonical_url, host, authority, resource, default_port, parts.scheme == "https")
+    return host, authority
+
+
+def https_tunnel_host(authority: str) -> str:
+    """Validate an explicit HTTPS CONNECT authority using the crawler's URL policy."""
+    if not re.fullmatch(r"(?:[a-zA-Z0-9._-]+|\[[a-fA-F0-9:.]+\]):443", authority):
+        raise DestinationBlocked("The proxy requires a public HTTPS destination on port 443.")
+    return _parse_target("https://" + authority).host
 
 
 def _is_public(address: IPv4Address | IPv6Address) -> bool:
     if isinstance(address, IPv6Address) and (
         address.ipv4_mapped is not None or address.is_site_local
         or address.sixtofour is not None or address.teredo is not None
+        or any(address in network for network in _TRANSLATION_NETWORKS)
     ):
         return False
     return address.is_global and not address.is_multicast and not address.is_reserved
 
 
-def _resolve(target: _Target) -> tuple[str, ...]:
-    records = socket.getaddrinfo(target.host, target.port, type=socket.SOCK_STREAM)
+def connect_public(
+    host: str, port: int, deadline: float, *,
+    dial: Callable[..., socket.socket] | None = None, check_open: Callable[[], None] | None = None,
+) -> socket.socket:
+    """Resolve once and dial only the checked numeric addresses."""
+    remaining(deadline)
+    records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     addresses = tuple(dict.fromkeys(record[4][0] for record in records))
     if not addresses or any(not _is_public(ip_address(address)) for address in addresses):
         raise DestinationBlocked("The destination resolves to a non-public address.")
-    return addresses
+    dial = dial or socket.create_connection
+    last_error: OSError | None = None
+    for address in addresses:
+        if check_open is not None:
+            check_open()
+        timeout = min(_IO_TIMEOUT, remaining(deadline))
+        try:
+            return dial((address, port), timeout=timeout)
+        except OSError as error:
+            last_error = error
+    raise OSError("Could not connect to a public address.") from last_error
 
 
 def remaining(deadline: float) -> float:
@@ -120,41 +149,30 @@ def remaining(deadline: float) -> float:
 
 class _PinnedConnection(HTTPConnection):
     def __init__(
-        self, target: _Target, addresses: tuple[str, ...], deadline: float,
+        self, target: _Target, deadline: float,
         ca_file: str | None, *, verify_tls: bool = True,
     ):
         super().__init__(target.host, target.port, timeout=_IO_TIMEOUT)
         self._target = target
-        self._addresses = addresses
         self._deadline = deadline
         self._ca_file = ca_file
         self._verify_tls = verify_tls
 
     def connect(self) -> None:
-        last_error: OSError | None = None
-        for address in self._addresses:
-            timeout = min(_IO_TIMEOUT, remaining(self._deadline))
-            try:
-                # Connect to the checked address, while retaining the URL hostname for TLS.
-                sock = socket.create_connection((address, self.port), timeout=timeout)
-            except OSError as error:
-                last_error = error
-                continue
-            try:
-                if self._target.tls:
-                    if self._verify_tls:
-                        context = ssl.create_default_context(cafile=self._ca_file)
-                    else:
-                        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-                        context.check_hostname = False
-                        context.verify_mode = ssl.CERT_NONE
-                    sock = context.wrap_socket(sock, server_hostname=self.host)
-            except BaseException:
-                sock.close()
-                raise
-            self.sock = sock
-            return
-        raise OSError("Could not connect to a public address.") from last_error
+        sock = connect_public(self.host, self.port, self._deadline)
+        try:
+            if self._target.tls:
+                if self._verify_tls:
+                    context = ssl.create_default_context(cafile=self._ca_file)
+                else:
+                    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                    context.check_hostname = False
+                    context.verify_mode = ssl.CERT_NONE
+                sock = context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
+        self.sock = sock
 
 
 @contextmanager
@@ -172,7 +190,7 @@ def open_public_url(
             try:
                 scoped_ca_file = ca_file if target.host == initial_host else None
                 connection = _PinnedConnection(
-                    target, _resolve(target), deadline, scoped_ca_file, verify_tls=verify_tls,
+                    target, deadline, scoped_ca_file, verify_tls=verify_tls,
                 )
                 headers = {
                     "Host": target.authority,

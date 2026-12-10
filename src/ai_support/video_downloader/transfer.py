@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Iterator
 from http.client import HTTPResponse
-from threading import Lock
+from threading import Event, Lock
 from time import monotonic, sleep
 
 from ai_support.crawler.public_http import read_chunks, remaining
@@ -32,14 +32,22 @@ class Transfer:
     def chunks(self, response: HTTPResponse, *, max_bytes: int, deadline: float) -> Iterator[bytes]:
         chunk_size = min(_MAX_CHUNK, self.limit // 4) if self.limit else _MAX_CHUNK
         for chunk in read_chunks(response, max_bytes=max_bytes, deadline=deadline, chunk_size=chunk_size):
-            if self.limit:
-                with self._lock:
-                    self._next_read = max(self._next_read, monotonic()) + len(chunk) / self.limit
-                    scheduled = self._next_read
-                while (delay := scheduled - monotonic()) > 0:
-                    sleep(min(delay, remaining(deadline)))
-                remaining(deadline)
+            self.pace(len(chunk), deadline)
             yield chunk
+
+    def pace(self, size: int, deadline: float, stopped: Event | None = None) -> None:
+        if not self.limit:
+            return
+        with self._lock:
+            self._next_read = max(self._next_read, monotonic()) + size / self.limit
+            scheduled = self._next_read
+        while (delay := scheduled - monotonic()) > 0:
+            timeout = min(delay, remaining(deadline))
+            if stopped is None:
+                sleep(timeout)
+            elif stopped.wait(timeout):
+                raise OSError("The relay was closed.")
+        remaining(deadline)
 
     def start_file(self, total: int | None) -> None:
         with self._lock:
