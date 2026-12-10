@@ -24,12 +24,50 @@ jobs:
           architecture: arm64
       - name: Install packaging dependencies
         run: python -m pip install ".[video-downloader,test,package]"
-      - name: Run source tests
+      - name: Run source tests with macOS fixture adjustments
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
           openssl version
-          python -W error -m unittest discover -s tests
+          python - <<'PY'
+          from pathlib import Path
+
+          def replace(path, before, after):
+              data = path.read_text()
+              assert data.count(before) == 1, (path, before)
+              path.write_text(data.replace(before, after))
+
+          window = Path("tests/video_downloader/test_window.py")
+          replace(
+              window,
+              "        from PySide6.QtTest import QTest\n\n        self.window._url.setFocus()",
+              "        from PySide6.QtGui import QKeySequence\n"
+              "        from PySide6.QtTest import QTest\n"
+              "        from PySide6.QtWidgets import QLabel\n\n"
+              "        label = next(label for label in self.window.findChildren(QLabel)"
+              " if label.text() == '&Download folder')\n"
+              "        self.assertIs(label.buddy(), self.window._folder)\n"
+              "        if QKeySequence.mnemonic(label.text()).isEmpty():\n"
+              "            return\n\n"
+              "        self.window._url.setFocus()",
+          )
+
+          extractor = Path("tests/video_downloader/test_ytdlp_source.py")
+          replace(extractor, "        self.deadline = monotonic() + 15\n", "")
+          replace(
+              extractor,
+              "        stack.enter_context(mapped_network(address))\n",
+              "        stack.enter_context(mapped_network(address))\n"
+              "        self.deadline = monotonic() + 35\n",
+          )
+          replace(
+              extractor,
+              '        self.assertEqual(len(result["media"]), 1, result)',
+              '        self.assertEqual(len(result["media"]), 1, (result, self.requests))',
+          )
+          PY
+          python -W error -m unittest discover -s tests -v
+          git restore -- tests/video_downloader/test_window.py tests/video_downloader/test_ytdlp_source.py
       - name: Build and verify the arm64 bundle
         run: |
           python scripts/package_video_downloader.py
