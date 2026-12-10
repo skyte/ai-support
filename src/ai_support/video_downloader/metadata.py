@@ -8,10 +8,10 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from ai_support.crawler import CrawlError, DestinationBlocked, MediaCandidate
-from ai_support.crawler.public_http import ByteRange, content_length, open_public_url
+from ai_support.crawler.public_http import ByteRange, content_length
 
-from .bdsmship import is_player_media
 from .download import DownloadError, suggested_extension
+from .http import open_download_url
 
 _MEDIA_SUFFIXES = {".mp4", ".webm", ".m3u8", ".vid", ".mov", ".m4v"}
 _GENERIC_NAMES = {"video", "index", "master", "playlist", "stream", "media", "download", "file", "play", "ts", "hls"}
@@ -57,24 +57,19 @@ def _describe(candidate: MediaCandidate, extension: str, page_title: str, deadli
 
 
 def _probe_file(url: str, deadline: float) -> tuple[int | None, str | None]:
-    ca_file = None
-    if is_player_media(url):
-        import certifi
-
-        ca_file = certifi.where()
     try:
-        with open_public_url(url, deadline=deadline, ca_file=ca_file, head=True) as (_, response):
+        with open_download_url(url, deadline=deadline, head=True) as (_, response):
             size, name = content_length(response), response.headers.get_filename()
     except DestinationBlocked:
         raise
     except CrawlError:
         # Some media hosts only expose metadata on GET. Close after reading the headers.
-        with open_public_url(url, deadline=deadline, ca_file=ca_file) as (_, response):
+        with open_download_url(url, deadline=deadline) as (_, response):
             size, name = content_length(response), response.headers.get_filename()
     if size:
         return size, name
     try:
-        with open_public_url(url, deadline=deadline, ca_file=ca_file, byte_range=ByteRange(0, 0)) as (_, response):
+        with open_download_url(url, deadline=deadline, byte_range=ByteRange(0, 0)) as (_, response):
             result = re.fullmatch(r"bytes 0-0/([1-9][0-9]{0,17})", response.headers.get("Content-Range", ""))
             return (int(result[1]) if result else None), response.headers.get_filename() or name
     except CrawlError:

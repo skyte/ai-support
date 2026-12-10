@@ -11,9 +11,10 @@ import av
 import m3u8
 from m3u8.model import M3U8
 
-from ai_support.crawler.public_http import CrawlError, DestinationBlocked, TransferInterrupted, open_public_url, read_chunks, remaining
+from ai_support.crawler.public_http import CrawlError, DestinationBlocked, TransferInterrupted, read_chunks, remaining
 
 from . import DownloadError
+from .http import open_download_url
 from .transfer import Transfer
 
 _MAX_PLAYLIST_BYTES = 512 * 1024
@@ -77,7 +78,7 @@ def _load_variant(url: str, playlist: M3U8, deadline: float) -> tuple[str, M3U8,
     for variant in variants[:_MAX_VARIANTS]:
         variant_url = _media_url(url, variant.uri)
         try:
-            with open_public_url(variant_url, deadline=deadline) as (final_url, response):
+            with open_download_url(variant_url, deadline=deadline) as (final_url, response):
                 media = _read_playlist(final_url, response, deadline)
             bitrate = variant.stream_info.average_bandwidth or variant.stream_info.bandwidth
             return final_url, media, _validate_media(media), bitrate
@@ -89,7 +90,7 @@ def _load_variant(url: str, playlist: M3U8, deadline: float) -> tuple[str, M3U8,
 
 
 def estimate_size(url: str, deadline: float) -> int | None:
-    with open_public_url(url, deadline=deadline) as (final_url, response):
+    with open_download_url(url, deadline=deadline) as (final_url, response):
         playlist = _read_playlist(final_url, response, deadline)
     if not playlist.is_variant:
         return None
@@ -101,7 +102,7 @@ def _append_segment(url: str, source: BinaryIO, deadline: float, max_bytes: int,
     offset = source.tell()
     for attempt in range(_MAX_SEGMENT_ATTEMPTS):
         try:
-            with open_public_url(url, deadline=deadline) as (_, response):
+            with open_download_url(url, deadline=deadline) as (_, response):
                 for chunk in transfer.chunks(response, max_bytes=max_bytes - offset, deadline=deadline):
                     transfer.advance(source.write(chunk))
                 if source.tell() == offset:

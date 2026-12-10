@@ -6,10 +6,11 @@ from pathlib import Path
 import re
 from typing import BinaryIO
 
-from ai_support.crawler.public_http import ByteRange, RangeUnavailable, TransferInterrupted, open_public_url
+from ai_support.crawler.public_http import ByteRange, RangeUnavailable, TransferInterrupted
 
 from . import DownloadError
-from .bdsmship import is_player_media
+from .http import open_download_url
+from .player_frame import is_player_media
 from .transfer import Transfer
 
 _INITIAL_BYTES = 64 * 1024
@@ -28,12 +29,9 @@ class _Representation:
 
 
 def download_player_mp4(url: str, stage: Path, *, deadline: float, max_bytes: int, transfer: Transfer) -> None:
-    import certifi
-
-    ca_file = certifi.where()
     first_end = min(_INITIAL_BYTES, max_bytes) - 1
     with stage.open("xb+") as file:
-        version = _copy_range(url, ByteRange(0, first_end), file, deadline, max_bytes, transfer, ca_file=ca_file)
+        version = _copy_range(url, ByteRange(0, first_end), file, deadline, max_bytes, transfer)
         if not is_player_media(version.url):
             raise DownloadError("The fallback video redirected to an unexpected destination.")
         next_offset = file.tell()
@@ -42,7 +40,7 @@ def download_player_mp4(url: str, stage: Path, *, deadline: float, max_bytes: in
         prefix = file.read(12)
         if len(prefix) < 12 or prefix[4:8] != b"ftyp":
             raise DownloadError("The fallback response did not contain an MP4 header.")
-    _fill_ranges(stage, next_offset, version, deadline, max_bytes, transfer, ca_file)
+    _fill_ranges(stage, next_offset, version, deadline, max_bytes, transfer)
 
 
 def resume_direct_video(
@@ -63,14 +61,14 @@ def resume_direct_video(
 
 def _fill_ranges(
     stage: Path, next_offset: int, version: _Representation, deadline: float, max_bytes: int,
-    transfer: Transfer, ca_file: str | None = None,
+    transfer: Transfer,
 ) -> None:
     def fetch_block(start: int) -> None:
         end = min(start + _BLOCK_BYTES, version.size) - 1
         # Each worker owns a file descriptor and writes only its assigned range.
         with stage.open("r+b") as output:
             _copy_range(
-                version.url, ByteRange(start, end, version.etag), output, deadline, max_bytes, transfer, version, ca_file,
+                version.url, ByteRange(start, end, version.etag), output, deadline, max_bytes, transfer, version,
             )
 
     offsets = range(next_offset, version.size, _BLOCK_BYTES)
@@ -85,14 +83,12 @@ def _fill_ranges(
 
 def _copy_range(
     url: str, requested: ByteRange, file: BinaryIO, deadline: float, max_bytes: int, transfer: Transfer,
-    previous: _Representation | None = None, ca_file: str | None = None,
+    previous: _Representation | None = None,
 ) -> _Representation:
     for attempt in range(_MAX_ATTEMPTS):
         written = 0
         try:
-            with open_public_url(
-                url, deadline=deadline, ca_file=ca_file, byte_range=requested,
-            ) as (final_url, response):
+            with open_download_url(url, deadline=deadline, byte_range=requested) as (final_url, response):
                 match = _CONTENT_RANGE.fullmatch(response.headers.get("Content-Range", ""))
                 etag = response.headers.get("ETag", "")
                 if match is None or not _STRONG_ETAG.fullmatch(etag):

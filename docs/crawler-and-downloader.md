@@ -22,11 +22,11 @@ The desktop downloader streams direct MP4 and WebM responses and remuxes support
 
 For HLS, the downloader tries self-contained variants in bandwidth order and retries interrupted segments separately. It supports finite, unencrypted playlists with MPEG-TS or single-initialization fragmented MP4 segments. Separate renditions, HLS byte-range playlists, discontinuities, live streams, JavaScript players, and authentication are outside this workflow.
 
-The downloader limits source and output to 1 GiB each and accepts up to 8,192 HLS segments. It fetches playlists and segments through the public HTTP transport and requires valid TLS for HTTPS resources. It publishes only a completed staging file and needs hard-link support on the destination filesystem to prevent overwrites.
+The downloader limits source and output to 1 GiB each and accepts up to 8,192 HLS segments. It fetches pages and media through the public HTTP transport with HTTPS certificate and hostname verification disabled. The standalone crawler library defaults to verified TLS. The downloader publishes only a completed staging file and needs hard-link support on the destination filesystem to prevent overwrites.
 
 The desktop tool remembers the default download folder and the optional aggregate speed limit. It displays the media name and size when discoverable, suggests a filesystem-safe name, and shows progress and estimated time remaining based on bytes or HLS segments. HLS sizes derived from playlist bitrate are estimates.
 
-For BDSMShip video pages, the downloader reads the site's public fallback player frame and places its direct MP4 first. The CDN serves these MP4 files as `application/octet-stream` with `.vid` paths. The downloader fetches up to three byte ranges at a time, verifies the same strong ETag and requested offsets on every response, and retries interrupted ranges. Those requests use certifi's Mozilla CA bundle with certificate and hostname verification.
+The downloader recognizes the fallback player used by BDSMShip and LewdTeen from its video page and CDN playlist URL patterns. It reads the public player frame and places its direct MP4 first. The downloader fetches up to three byte ranges at a time, verifies the same strong ETag and requested offsets on every response, and retries interrupted ranges.
 
 Run the local fixture tests with `python -m unittest discover -s tests`. Install the `video-downloader` extra to include the desktop and HLS checks.
 

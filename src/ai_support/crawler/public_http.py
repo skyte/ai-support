@@ -111,12 +111,16 @@ def remaining(deadline: float) -> float:
 
 
 class _PinnedConnection(HTTPConnection):
-    def __init__(self, target: _Target, addresses: tuple[str, ...], deadline: float, ca_file: str | None):
+    def __init__(
+        self, target: _Target, addresses: tuple[str, ...], deadline: float,
+        ca_file: str | None, *, verify_tls: bool = True,
+    ):
         super().__init__(target.host, target.port, timeout=_IO_TIMEOUT)
         self._target = target
         self._addresses = addresses
         self._deadline = deadline
         self._ca_file = ca_file
+        self._verify_tls = verify_tls
 
     def connect(self) -> None:
         last_error: OSError | None = None
@@ -130,7 +134,13 @@ class _PinnedConnection(HTTPConnection):
                 continue
             try:
                 if self._target.tls:
-                    sock = ssl.create_default_context(cafile=self._ca_file).wrap_socket(sock, server_hostname=self.host)
+                    if self._verify_tls:
+                        context = ssl.create_default_context(cafile=self._ca_file)
+                    else:
+                        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                        context.check_hostname = False
+                        context.verify_mode = ssl.CERT_NONE
+                    sock = context.wrap_socket(sock, server_hostname=self.host)
             except BaseException:
                 sock.close()
                 raise
@@ -142,7 +152,7 @@ class _PinnedConnection(HTTPConnection):
 @contextmanager
 def open_public_url(
     url: str, *, deadline: float, ca_file: str | None = None, byte_range: ByteRange | None = None,
-    head: bool = False,
+    head: bool = False, verify_tls: bool = True,
 ) -> Iterator[tuple[str, HTTPResponse]]:
     initial_host = _parse_target(url).host if ca_file is not None or byte_range is not None else None
     for hop in range(_MAX_REDIRECTS + 1):
@@ -153,7 +163,9 @@ def open_public_url(
         try:
             try:
                 scoped_ca_file = ca_file if target.host == initial_host else None
-                connection = _PinnedConnection(target, _resolve(target), deadline, scoped_ca_file)
+                connection = _PinnedConnection(
+                    target, _resolve(target), deadline, scoped_ca_file, verify_tls=verify_tls,
+                )
                 headers = {
                     "Host": target.authority,
                     "Accept-Encoding": "identity",

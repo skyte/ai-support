@@ -7,10 +7,11 @@ from typing import BinaryIO
 from urllib.parse import urlsplit
 
 from ai_support.crawler import MediaCandidate
-from ai_support.crawler.public_http import TransferInterrupted, content_length, open_public_url
+from ai_support.crawler.public_http import TransferInterrupted, content_length
 
 from . import DownloadError
-from .bdsmship import is_player_media
+from .http import open_download_url
+from .player_frame import is_player_media
 from .transfer import Transfer
 
 DOWNLOAD_SECONDS = 30 * 60
@@ -44,7 +45,7 @@ def download_to_stage(url: str, stage: Path, extension: str, *, transfer: Transf
 
         download_player_mp4(url, stage, deadline=deadline, max_bytes=_MAX_VIDEO_BYTES, transfer=transfer)
         return
-    with open_public_url(url, deadline=deadline) as (final_url, response):
+    with open_download_url(url, deadline=deadline) as (final_url, response):
         content_type = response.headers.get_content_type()
         if MediaCandidate(final_url, content_type).is_hls or MediaCandidate(url).is_hls:
             if extension != ".mp4":
@@ -68,7 +69,7 @@ def download_to_stage(url: str, stage: Path, extension: str, *, transfer: Transf
         final_url, stage, length=length, etag=etag, deadline=deadline, max_bytes=_MAX_VIDEO_BYTES, transfer=transfer,
     ):
         return
-    with open_public_url(final_url, deadline=deadline) as (_, response):
+    with open_download_url(final_url, deadline=deadline) as (_, response):
         _check_format(response.headers.get_content_type(), extension)
         with stage.open("wb") as file:
             _copy_direct(response, file, extension, deadline, transfer)

@@ -9,9 +9,9 @@ from ai_support.crawler import CrawlError, read_page
 from ai_support.crawler.public_http import MAX_URL_LENGTH
 
 from . import DownloadError
-from .bdsmship import find_player_source
 from .download import download_to_stage
 from .metadata import describe_media
+from .player_frame import find_player_source
 from .transfer import Transfer
 
 _MAX_COMMAND_BYTES = 64 * 1024
@@ -27,11 +27,11 @@ def run_worker() -> int:
         if not isinstance(url, str) or len(url) > MAX_URL_LENGTH:
             raise CrawlError("Enter a valid public HTTP or HTTPS URL.")
         if command["action"] == "inspect":
-            page = read_page(url)
+            page = read_page(url, verify_tls=False)
             candidates = list(page.media)
             fallback_error = None
             try:
-                preferred = find_player_source(page.url)
+                preferred = find_player_source(page)
                 if preferred is not None:
                     title = next((candidate.title for candidate in candidates if candidate.title), None)
                     preferred = replace(preferred, title=title)

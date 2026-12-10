@@ -129,20 +129,19 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertGreaterEqual(monotonic() - started, len(video) / 100_000)
             self.assertEqual(destination.read_bytes(), video)
 
-    @unittest.skipUnless(find_spec("certifi"), "video-downloader CA bundle is required")
     def test_prefers_fallback_mp4_for_the_site(self):
         body = b"\x00\x00\x00\x18ftypisom" + b"fixture"
-        token = base64.b64encode(b"https://cdn1.bdsmship.com/vid/deadbeef.vid").decode()[::-1]
+        token = base64.b64encode(b"https://cdn1.lewdteen.com/vid/deadbeef.vid").decode()[::-1]
         with TemporaryDirectory() as directory:
             fixture = Path(directory)
             self._configure_worker(fixture, {
                 "/videos/abc/example/": ("text/html", b'<script type="application/ld+json">'
-                                        b'{"@type":"VideoObject", "embedUrl":"https://cdn1.bdsmship.com/stale.m3u8"}'
+                                        b'{"@type":"VideoObject", "embedUrl":"https://cdn1.lewdteen.com/ts/abcdef/ts.m3u8"}'
                                         b"</script>"),
                 "/videos/abc/example/fp.html": ("text/html", f"<script>var OLID = '{token}';</script>".encode()),
                 "/vid/deadbeef.vid": ("application/octet-stream", body),
             })
-            self.window._url.setText("https://bdsmship.com/videos/abc/example/")
+            self.window._url.setText("https://lewdteen.com/videos/abc/example/")
             self.window._inspect.click()
             self._wait_until_idle()
             self.assertEqual(self.window._media.count(), 2, self.window._status.text())
@@ -279,6 +278,7 @@ class FixtureTls:
 socket.getaddrinfo = resolve
 socket.create_connection = connect
 ssl.create_default_context = lambda *, cafile=None: FixtureTls()
+ssl.SSLContext = lambda protocol: FixtureTls()
 """,
             encoding="utf-8",
         )

@@ -36,10 +36,10 @@ class Page:
     media: tuple[MediaCandidate, ...]
 
 
-def read_page(url: str) -> Page:
+def read_page(url: str, *, verify_tls: bool = True) -> Page:
     """Read static HTML or identify a directly served video at a public URL."""
     deadline = monotonic() + 30
-    with open_public_url(url, deadline=deadline) as (final_url, response):
+    with open_public_url(url, deadline=deadline, verify_tls=verify_tls) as (final_url, response):
         content_type = response.headers.get_content_type()
         candidate = MediaCandidate(final_url, content_type)
         if content_type.startswith("video/") or candidate.is_hls:
