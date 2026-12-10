@@ -13,6 +13,9 @@ from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signa
 from ..job_policy import TRANSFER_CHUNK_BYTES, WINDOWS_BROWSER
 from .job_process import JobProcess
 
+_ERROR_SHARING_VIOLATION = 32
+_PROFILE_CLEANUP_SECONDS = 2
+
 
 @dataclass(frozen=True)
 class JobResult:
@@ -217,10 +220,25 @@ class DesktopJob(QObject):
         if self.process_tree is not None:
             self.process_tree.close()
         if clean and self.directory is not None:
-            try:
-                self.directory.cleanup()
-            except OSError:
-                message = f"{result.message} Could not remove the staging directory.".strip()
-                result = JobResult(message, result.inspection, result.published)
+            self._remove_directory(self.directory, result, monotonic() + _PROFILE_CLEANUP_SECONDS)
+        else:
+            self._emit_completed(result)
+
+    def _remove_directory(self, directory: TemporaryDirectory[str], result: JobResult, deadline: float) -> None:
+        try:
+            directory.cleanup()
+        except OSError as error:
+            # Chromium profile files can remain locked briefly after the job becomes empty.
+            if (
+                self.process_tree is not None and getattr(error, "winerror", None) == _ERROR_SHARING_VIOLATION
+                and monotonic() < deadline
+            ):
+                QTimer.singleShot(50, self, lambda: self._remove_directory(directory, result, deadline))
+                return
+            message = f"{result.message} Could not remove the staging directory.".strip()
+            result = JobResult(message, result.inspection, result.published)
+        self._emit_completed(result)
+
+    def _emit_completed(self, result: JobResult) -> None:
         self.completed.emit(result)
         self.deleteLater()

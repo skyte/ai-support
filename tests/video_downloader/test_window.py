@@ -5,11 +5,12 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 
-from ai_support.video_downloader.job_policy import WINDOWS_BROWSER
+from ai_support.video_downloader.job_policy import INSPECT_SECONDS, WINDOWS_BROWSER
 
 
 @unittest.skipUnless(find_spec("PySide6"), "video-downloader extra is required")
@@ -437,7 +438,7 @@ print('{"downloaded": true}', flush=True)
             self.window._url.setText("https://video.fixture/")
             self.window._inspect.click()
             inspection = Path(self.window._job.directory.name)
-            self._wait_until_idle(seconds=20)
+            self._wait_until_idle(seconds=INSPECT_SECONDS + 5)
             self.assertEqual(self.window._media.count(), 1, self.window._status.text())
             self.assertEqual(self.window._media.currentData()["recipe"]["strategy"], "browser")
             self.assertIn("Dynamic fixture", self.window._media.currentText())
@@ -449,7 +450,7 @@ print('{"downloaded": true}', flush=True)
                 return_value=(str(destination), ""),
             ):
                 self.window._download.click()
-            self._wait_until_idle(seconds=20)
+            self._wait_until_idle(seconds=INSPECT_SECONDS)
             self.assertEqual(self._row_status(), "Video saved.")
             self.assertEqual(destination.read_bytes(), body)
             self.assertGreaterEqual(requested.count("/stream?from=js"), 6)
@@ -459,9 +460,14 @@ print('{"downloaded": true}', flush=True)
     def test_cancel_timeout_and_close_reap_chromium_before_job_cleanup(self):
         from tls_fixture import tls_fixture
 
+        ready = Event()
+
         def replay(path):
             if path == "/":
-                return 200, {"Content-Type": "text/html"}, b"<script>window.active = true</script>"
+                return 200, {"Content-Type": "text/html"}, b"<script>fetch('/chromium-ready')</script>"
+            if path == "/chromium-ready":
+                ready.set()
+                return 204, {}, b""
             return None
 
         with TemporaryDirectory() as directory, tls_fixture(replay) as address:
@@ -469,29 +475,34 @@ print('{"downloaded": true}', flush=True)
             self.window._url.setText("https://video.fixture/")
             for action, message in (("cancel", "Cancelled."), ("timeout", "time limit"), ("close", "Cancelled.")):
                 with self.subTest(action=action):
+                    ready.clear()
                     self.window._inspect.click()
                     job = self.window._job
                     profile = Path(job.directory.name)
-                    deadline = monotonic() + 10
-                    active = 0
-                    while active < 3 and monotonic() < deadline and self.window._job is job:
-                        self.app.processEvents()
-                        if job.process_tree is not None and self.window._job is job:
-                            active = job.process_tree.active()
-                        sleep(0.02)
-                    self.assertGreaterEqual(active, 3, self.window._status.text())
-                    if action == "cancel":
-                        self.window._cancel.click()
-                    elif action == "timeout":
-                        job.timer.start(1)
-                    else:
-                        self.window.close()
-                    self._wait_until_idle()
-                    self.assertIn(message, self.window._status.text())
-                    self.assertFalse(profile.exists())
-                    self.assertIsNone(job.process_tree._handle)
-            self.app.processEvents()
-            self.assertFalse(self.window.isVisible())
+                    try:
+                        self._wait_for(
+                            lambda: ready.is_set() or self.window._job is not job,
+                            "Chromium to execute the fixture script", seconds=INSPECT_SECONDS,
+                        )
+                        self.assertTrue(ready.is_set(), self.window._status.text())
+                        self.assertIs(self.window._job, job)
+                        self.assertGreaterEqual(job.process_tree.active(), 3)
+                        if action == "cancel":
+                            self.window._cancel.click()
+                        elif action == "timeout":
+                            job.timer.start(1)
+                        else:
+                            self.window.close()
+                        self._wait_until_idle()
+                        self.assertIn(message, self.window._status.text())
+                        self.assertFalse(profile.exists(), self.window._status.text())
+                        self.assertIsNone(job.process_tree._handle)
+                        if action == "close":
+                            self._wait_for(lambda: not self.window.isVisible(), "deferred close")
+                    finally:
+                        if self.window._job is job:
+                            job.stop("Cancelled.")
+                            self._wait_until_idle()
 
     def _configure_live_worker(self, fixture, address):
         (fixture / "sitecustomize.py").write_text(
@@ -677,7 +688,7 @@ print('{"downloaded": true}', flush=True)
             self.assertTrue(self.window._open_folder.isEnabled())
             with patch("ai_support.video_downloader.desktop.window.QDesktopServices.openUrl", return_value=True) as launch:
                 self.window._open_folder.click()
-                self.assertEqual(Path(launch.call_args.args[0].toLocalFile()), saved)
+                self.assertTrue(Path(launch.call_args.args[0].toLocalFile()).samefile(saved))
             with patch("ai_support.video_downloader.desktop.window.QDesktopServices.openUrl", return_value=False):
                 self.window._open_folder.click()
             self.assertEqual(self.window._status.text(), "Could not open the saved download folder.")

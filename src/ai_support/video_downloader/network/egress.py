@@ -17,6 +17,7 @@ from .. import DownloadError
 _HEADER_BYTES = 8192
 _CONNECTIONS = 12
 _IDLE_SECONDS = 8.0
+_REJECTION_DRAIN_SECONDS = 0.25
 _BUFFER_BYTES = 16 * 1024
 _TOKEN = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _PROXY_ENV = {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy", "ws_proxy", "wss_proxy"}
@@ -266,7 +267,17 @@ def _parse_connect(request: bytes) -> tuple[bytes, bytes, dict[bytes, bytes]]:
 def _response(client: socket.socket, status: bytes) -> None:
     try:
         client.sendall(b"HTTP/1.1 " + status + b"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-    except OSError:
+        # On Windows, shutting down both directions with unread data can reset the connection.
+        client.shutdown(socket.SHUT_WR)
+        deadline = monotonic() + _REJECTION_DRAIN_SECONDS
+        unread_budget = _HEADER_BYTES
+        while unread_budget:
+            client.settimeout(remaining(deadline))
+            chunk = client.recv(unread_budget)
+            if not chunk:
+                break
+            unread_budget -= len(chunk)
+    except (OSError, CrawlError):
         pass
 
 

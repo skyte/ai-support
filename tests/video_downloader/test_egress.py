@@ -65,13 +65,21 @@ class ProxyTests(unittest.TestCase):
                 (valid.replace(b"CONNECT video.example:443", b"GET http://video.example/"), b"403"),
                 (valid.replace(b"\r\n\r\n", b"\r\nVia: other\r\n\r\n"), b"400"),
                 (valid.replace(b"\r\n\r\n", b"\r\nHost: other:443\r\n\r\n"), b"400"),
-                (valid.replace(b"\r\n\r\n", b"\r\nX-Fill: " + b"x" * 8192 + b"\r\n\r\n"), b"400"),
                 (self._request(proxy, "user@video.example:443"), b"403"),
                 (self._request(proxy, "video.example:8443"), b"403"),
             ):
                 with self.subTest(status=status), self._client(proxy) as client:
                     client.sendall(request)
                     self.assertTrue(self._reply(client).startswith(b"HTTP/1.1 " + status))
+            self.resolve.assert_not_called()
+            self.assertEqual(self.dialed, [])
+
+    def test_oversized_connect_returns_bad_request_without_dialing(self):
+        with self._proxy() as proxy, self._client(proxy) as client:
+            request = self._request(proxy).replace(b"\r\n\r\n", b"\r\nX-Fill: " + b"x" * 8192 + b"\r\n\r\n")
+            client.sendall(request)
+            self.assertTrue(self._reply(client).startswith(b"HTTP/1.1 400"))
+            self.assertEqual(client.recv(1), b"")
             self.resolve.assert_not_called()
             self.assertEqual(self.dialed, [])
 
