@@ -7,8 +7,8 @@ from math import ceil
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QSettings, QStandardPaths, QTimer, Qt, QUrl
-from PySide6.QtGui import QCloseEvent, QDesktopServices
+from PySide6.QtCore import QSettings, QStandardPaths, QTimer, Qt, QUrl, QVariantAnimation
+from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QHideEvent, QPaintEvent, QPainter, QShowEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
     QSpinBox,
@@ -35,6 +36,39 @@ from .queue import DownloadQueue, DownloadRequest
 
 
 _DEFAULT_SPEED_LIMIT_MB = 5.0
+
+
+class _SearchActivityBar(QProgressBar):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setRange(0, 0)
+        self.setTextVisible(False)
+        self.setAccessibleName("Video search in progress")
+        self.setFixedHeight(4)
+        size_policy = self.sizePolicy()
+        size_policy.setRetainSizeWhenHidden(True)
+        self.setSizePolicy(size_policy)
+
+        self._animation = QVariantAnimation(self)
+        self._animation.setDuration(2_000)
+        self._animation.setLoopCount(-1)
+        self._animation.setKeyValues([(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)])
+        self._animation.valueChanged.connect(lambda _: self.update())
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._animation.start()
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        self._animation.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        segment_width = max(1, self.width() // 5)
+        offset = round(self._animation.currentValue() * (self.width() - segment_width))
+        with QPainter(self) as painter:
+            painter.fillRect(self.rect(), self.palette().midlight())
+            painter.fillRect(offset, 0, segment_width, self.height(), QColor("#2583da"))
 
 
 @dataclass
@@ -83,6 +117,7 @@ class DownloaderWindow(QWidget):
         self._status = QLabel()
         self._status.setTextFormat(Qt.TextFormat.PlainText)
         self._status.setWordWrap(True)
+        self._search_activity = _SearchActivityBar()
 
         self._folder = QLineEdit(str(self._default_folder()))
         self._folder.setReadOnly(True)
@@ -150,6 +185,7 @@ class DownloaderWindow(QWidget):
             row_actions.addWidget(button)
         row_actions.addStretch()
         layout.addLayout(row_actions)
+        layout.addWidget(self._search_activity)
 
         self._url.textChanged.connect(self._url_changed)
         self._url.returnPressed.connect(self._find_videos)
@@ -207,6 +243,8 @@ class DownloaderWindow(QWidget):
 
     def _set_busy(self, busy: bool) -> None:
         composing = not busy and not self._closing
+        searching = self._job is not None and self._job.command["action"] == "inspect"
+        self._search_activity.setVisible(searching and not self._closing)
         self._url.setEnabled(composing)
         self._inspect.setEnabled(composing and bool(self._url.text().strip()))
         self._media.setEnabled(composing and self._media.count() > 0)

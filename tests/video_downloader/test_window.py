@@ -102,9 +102,12 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
                 "/": ("text/html", b'<video src="http://media.example/video.mp4"></video>'),
                 "/video.mp4": ("video/mp4", video),
             })
+            self.assertFalse(self.window._search_activity.isVisible())
             self.window._url.setText("http://page.example/")
             self.window._inspect.click()
+            self.assertTrue(self.window._search_activity.isVisible())
             self._wait_until_idle()
+            self.assertFalse(self.window._search_activity.isVisible())
             self.assertEqual(self.window._media.count(), 1, self.window._status.text())
 
             destination = fixture / "result.mp4"
@@ -113,10 +116,26 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
                 return_value=(str(destination), ""),
             ):
                 self.window._download.click()
+            self.assertFalse(self.window._search_activity.isVisible())
             self._wait_until_idle()
             self.assertEqual(self._row_status(), "Video saved.")
             self.assertEqual(destination.read_bytes(), video)
             self.assertEqual(list(fixture.glob(".ai-support-*")), [])
+
+    def test_search_activity_clears_after_cancellation(self):
+        with TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            self._configure_worker(fixture, {
+                "/waiting": ("text/html", b"<title>Waiting</title>"),
+            }, gates=("/waiting",))
+            self.window._url.setText("http://page.example/waiting")
+            self.window._inspect.click()
+            self._wait_for(lambda: (fixture / "waiting.started").exists(), "search to begin")
+            self.assertTrue(self.window._search_activity.isVisible())
+            self.window._cancel.click()
+            self._wait_until_idle()
+            self.assertFalse(self.window._search_activity.isVisible())
+            self.assertEqual(self.window._status.text(), "Cancelled.")
 
     def test_download_folder_mnemonic_focuses_the_folder(self):
         from PySide6.QtCore import Qt
@@ -390,6 +409,7 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.window._url.setText("http://127.0.0.1/")
             self.window._inspect.click()
             self._wait_until_idle()
+            self.assertFalse(self.window._search_activity.isVisible())
             self.assertEqual(self.window._status.text(), "The destination resolves to a non-public address.")
 
     def test_download_timeout_tracks_inactivity_instead_of_total_runtime(self):
