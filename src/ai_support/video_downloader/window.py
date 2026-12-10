@@ -27,12 +27,13 @@ from PySide6.QtWidgets import (
 from ai_support.crawler.public_http import MAX_URL_LENGTH
 
 from .download import download_timeout
+from .sources import INSPECT_SECONDS
 from .transfer import MAX_RATE, MB_BYTES
 
 
 @dataclass
 class _Job:
-    command: dict[str, str | int]
+    command: dict
     directory: TemporaryDirectory[str] | None = None
     destination: Path | None = None
     stopped_message: str | None = None
@@ -145,7 +146,7 @@ class DownloaderWindow(QWidget):
         if self._job is not None or not url:
             return
         self._media.clear()
-        self._start_job(_Job({"action": "inspect", "url": url}), 55, "Looking for videos…")
+        self._start_job(_Job({"action": "inspect", "url": url}), INSPECT_SECONDS + 5, "Looking for videos…")
 
     def _save_video(self) -> None:
         candidate = self._media.currentData()
@@ -174,7 +175,7 @@ class DownloaderWindow(QWidget):
         rate_limit = round(self._speed_limit.value() * MB_BYTES)
         command = {
             "action": "download",
-            "url": candidate["url"],
+            "source": candidate["recipe"],
             "stage": str(Path(directory.name) / "media"),
             "extension": destination.suffix.lower(),
             "rate_limit": rate_limit,
@@ -196,7 +197,7 @@ class DownloaderWindow(QWidget):
         if self._job.stopped_message is not None:
             self._process.kill()
             return
-        self._process.write(json.dumps(self._job.command).encode("ascii"))
+        self._process.write(json.dumps(self._job.command, ensure_ascii=False).encode("utf-8"))
         self._process.closeWriteChannel()
 
     def _stop_job(self, message: str) -> None:
@@ -223,9 +224,13 @@ class DownloaderWindow(QWidget):
                     continue
 
     def _show_progress(self, progress: dict) -> None:
+        if progress.get("resolving"):
+            self._progress.setRange(0, 0)
+            self._status.setText("Finding the selected video again…")
+            return
         if progress["processing"]:
             self._progress.setRange(0, 0)
-            self._status.setText("Preparing the MP4…")
+            self._status.setText("Preparing the video…")
             return
         fraction = progress["fraction"]
         if fraction is None:

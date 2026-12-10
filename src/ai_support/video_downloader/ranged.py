@@ -1,12 +1,12 @@
 """Transfer the player's large MP4 in independently verified HTTP byte ranges."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 import re
 from typing import BinaryIO
 
-from ai_support.crawler.public_http import ByteRange, RangeUnavailable, TransferInterrupted
+from ai_support.crawler.public_http import ByteRange, HttpStatusError, RangeUnavailable, TransferInterrupted
 
 from . import DownloadError
 from .http import open_download_url
@@ -72,13 +72,27 @@ def _fill_ranges(
             )
 
     offsets = range(next_offset, version.size, _BLOCK_BYTES)
-    if offsets:
-        pool = ThreadPoolExecutor(max_workers=_MAX_WORKERS)
-        try:
-            for _ in pool.map(fetch_block, offsets):
-                pass
-        finally:
-            pool.shutdown(cancel_futures=True)
+    if not offsets:
+        return
+    with ThreadPoolExecutor(max_workers=_MAX_WORKERS) as pool:
+        futures = [pool.submit(fetch_block, offset) for offset in offsets]
+        _, pending = wait(futures, return_when=FIRST_EXCEPTION)
+        for future in pending:
+            future.cancel()
+    errors = [future.exception() for future in futures if not future.cancelled()]
+    # A range that stopped on a terminal error must prevent recovery of a concurrently expired range.
+    retryable = None
+    for error in errors:
+        if error is None:
+            continue
+        if not (
+            isinstance(error, (RangeUnavailable, TransferInterrupted))
+            or isinstance(error, HttpStatusError) and error.status in (404, 410)
+        ):
+            raise error
+        retryable = retryable or error
+    if retryable is not None:
+        raise retryable
 
 
 def _copy_range(

@@ -18,9 +18,11 @@ _GENERIC_NAMES = {"video", "index", "master", "playlist", "stream", "media", "do
 _RESERVED = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])", re.IGNORECASE)
 
 
-def describe_media(candidates: list[MediaCandidate], page_title: str) -> list[dict]:
+def describe_media(
+    candidates: list[MediaCandidate], page_title: str, *, deadline: float | None = None,
+) -> list[dict]:
     sources = [(candidate, extension) for candidate in candidates if (extension := suggested_extension(candidate))]
-    deadline = monotonic() + 8
+    deadline = min(deadline, monotonic() + 8) if deadline is not None else monotonic() + 8
     with ThreadPoolExecutor(max_workers=4) as pool:
         return list(pool.map(lambda source: _describe(*source, page_title, deadline), sources))
 

@@ -34,6 +34,14 @@ class RangeUnavailable(CrawlError):
     """The server returned a full response in place of a requested byte range."""
 
 
+class HttpStatusError(CrawlError):
+    """A public server rejected the resource request."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
 @dataclass(frozen=True)
 class ByteRange:
     start: int
@@ -198,9 +206,9 @@ def open_public_url(
                 message = f"The server did not honor the requested byte range (HTTP {response.status})."
                 if response.status == 200:
                     raise RangeUnavailable(message)
-                raise CrawlError(message)
+                raise HttpStatusError(response.status, message)
             if byte_range is None and response.status != 200:
-                raise CrawlError(f"The server returned HTTP {response.status}.")
+                raise HttpStatusError(response.status, f"The server returned HTTP {response.status}.")
             yield target.url, response
             return
         finally:

@@ -35,9 +35,12 @@ def download_timeout(limit: int) -> int:
     return DOWNLOAD_SECONDS + (2 * _MAX_VIDEO_BYTES + limit - 1) // limit if limit else DOWNLOAD_SECONDS
 
 
-def download_to_stage(url: str, stage: Path, extension: str, *, transfer: Transfer | None = None) -> None:
+def download_to_stage(
+    url: str, stage: Path, extension: str, *, transfer: Transfer | None = None, deadline: float | None = None,
+) -> None:
     transfer = transfer if transfer is not None else Transfer()
-    deadline = monotonic() + download_timeout(transfer.limit)
+    if deadline is None:
+        deadline = monotonic() + download_timeout(transfer.limit)
     if is_player_media(url):
         if extension != ".mp4":
             raise DownloadError("Choose a filename ending in .mp4 for this video.")

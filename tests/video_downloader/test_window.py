@@ -94,6 +94,36 @@ runpy.run_module("ai_support.video_downloader", run_name="__main__", alter_sys=T
             self.assertEqual(reopened._speed_limit.value(), 2.4)
             reopened.close()
 
+    def test_expired_selection_with_no_matching_source_never_publishes(self):
+        body = b"\x00\x00\x00\x18ftypisom" + b"fixture"
+        with TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            self._configure_worker(fixture, {
+                "/": ("text/html", b'<video src="/old.mp4"></video>'),
+                "/old.mp4": ("video/mp4", body),
+            })
+            self.window._url.setText("http://page.example/")
+            self.window._inspect.click()
+            self._wait_until_idle()
+            self.assertEqual(self.window._media.count(), 1)
+
+            refreshed = fixture / "refreshed"
+            refreshed.mkdir()
+            self._configure_worker(refreshed, {
+                "/": ("text/html", b'<video src="/replacement.mp4"></video>'),
+                "/replacement.mp4": ("video/mp4", body),
+            })
+            destination = fixture / "result.mp4"
+            with patch(
+                "ai_support.video_downloader.window.QFileDialog.getSaveFileName",
+                return_value=(str(destination), ""),
+            ):
+                self.window._download.click()
+            self._wait_until_idle()
+            self.assertIn("could not be matched", self.window._status.text())
+            self.assertFalse(destination.exists())
+            self.assertEqual(list(fixture.glob(".ai-support-*")), [])
+
     def test_suggests_filename_and_reports_progress_with_a_speed_limit(self):
         video = b"\x00\x00\x00\x18ftypisom" + b"x" * 160_000
         with TemporaryDirectory() as directory:

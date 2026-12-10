@@ -30,7 +30,14 @@ def is_player_media(url: str) -> bool:
         return False
 
 
-def find_player_source(page: Page) -> MediaCandidate | None:
+def player_media_identity(url: str) -> tuple[str, str] | None:
+    if not is_player_media(url):
+        return None
+    parts = urlsplit(url)
+    return parts.hostname or "", parts.path
+
+
+def find_player_source(page: Page, *, deadline: float | None = None) -> MediaCandidate | None:
     parts = urlsplit(page.url)
     host = parts.hostname or ""
     if parts.scheme != "https" or not host or not _PAGE_PATH.fullmatch(parts.path):
@@ -42,7 +49,7 @@ def find_player_source(page: Page) -> MediaCandidate | None:
 
     frame_path = parts.path.rstrip("/") + "/fp.html"
     frame = urlunsplit(("https", host, frame_path, "", ""))
-    deadline = monotonic() + 10
+    deadline = min(deadline, monotonic() + 10) if deadline is not None else monotonic() + 10
     with open_download_url(frame, deadline=deadline) as (final_url, response):
         if urlsplit(final_url).hostname != host:
             raise CrawlError("The fallback player redirected away from the video site.")

@@ -11,7 +11,9 @@ import av
 import m3u8
 from m3u8.model import M3U8
 
-from ai_support.crawler.public_http import CrawlError, DestinationBlocked, TransferInterrupted, read_chunks, remaining
+from ai_support.crawler.public_http import (
+    CrawlError, DestinationBlocked, HttpStatusError, TransferInterrupted, read_chunks, remaining,
+)
 
 from . import DownloadError
 from .http import open_download_url
@@ -84,6 +86,10 @@ def _load_variant(url: str, playlist: M3U8, deadline: float) -> tuple[str, M3U8,
             return final_url, media, _validate_media(media), bitrate
         except DestinationBlocked:
             raise
+        except HttpStatusError as error:
+            if error.status in (401, 403, 407):
+                raise
+            failure = error
         except (CrawlError, DownloadError) as error:
             failure = error
     raise failure

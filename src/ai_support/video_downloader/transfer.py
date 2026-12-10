@@ -45,6 +45,8 @@ class Transfer:
         with self._lock:
             self._total = total
             self._received = 0
+            self._segments = 0
+            self._segments_done = 0
             self._started = monotonic()
             self._emit(force=True)
 
@@ -67,6 +69,10 @@ class Transfer:
     def processing(self) -> None:
         with self._lock:
             self._emit(force=True, processing=True)
+
+    def resolving(self) -> None:
+        if self._report is not None:
+            self._report({"resolving": True})
 
     def _emit(self, *, force: bool = False, processing: bool = False) -> None:
         now = monotonic()

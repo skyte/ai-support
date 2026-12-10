@@ -36,9 +36,9 @@ class Page:
     media: tuple[MediaCandidate, ...]
 
 
-def read_page(url: str, *, verify_tls: bool = True) -> Page:
+def read_page(url: str, *, verify_tls: bool = True, deadline: float | None = None) -> Page:
     """Read static HTML or identify a directly served video at a public URL."""
-    deadline = monotonic() + 30
+    deadline = min(deadline, monotonic() + 30) if deadline is not None else monotonic() + 30
     with open_public_url(url, deadline=deadline, verify_tls=verify_tls) as (final_url, response):
         content_type = response.headers.get_content_type()
         candidate = MediaCandidate(final_url, content_type)
