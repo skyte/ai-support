@@ -1,0 +1,114 @@
+﻿name: Stage macOS arm64 for the v1.0 draft
+
+on:
+  push:
+    branches: [build/stage-macos-v1.0]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stage-macos-v1
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    if: github.repository == 'skyte/skyte-tools' && github.ref == 'refs/heads/build/stage-macos-v1.0'
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      SOURCE_COMMIT: 00103ca3a27a73bf631ebffb58ce8b30809c83e6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Install packaging dependencies
+        run: python -m pip install ".[video-downloader,test,package]"
+      - name: Run source tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          openssl version
+          python -W error -m unittest discover -s tests
+      - name: Build and verify the arm64 bundle
+        run: |
+          python scripts/package_video_downloader.py
+          python scripts/smoke_video_downloader.py --artifact dist/skyte-video-downloader-macos-arm64.zip
+      - name: Attach verified files to the v1.0 draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          from hashlib import file_digest
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          source = os.environ["SOURCE_COMMIT"]
+          tag = "v1.0"
+          artifact = Path("dist/skyte-video-downloader-macos-arm64.zip")
+          inventory = artifact.with_name(artifact.name + ".build.json")
+          notices = artifact.with_name(artifact.name + ".notices.zip")
+          manifest = json.loads(inventory.read_text())
+          assert manifest["source"] == {"commit": source, "dirty": False}
+          assert manifest["architecture"] == "arm64" and manifest["version"] == "1.0"
+
+          def find_release():
+              pages = json.loads(subprocess.check_output(
+                  ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"],
+                  timeout=30,
+              ))
+              return next((release for page in pages for release in page if release["tag_name"] == tag), None)
+
+          def require_draft(release):
+              if release is None or not release["draft"] or release["target_commitish"] != source:
+                  raise SystemExit("The exact v1.0 draft was not available.")
+
+          release = find_release()
+          if release is None:
+              subprocess.run(
+                  ["gh", "release", "create", tag, "--repo", repo, "--draft", "--target", source,
+                   "--title", "Skyte Tools 1.0",
+                   "--notes", "Skyte Video Downloader for macOS arm64. Development build with ad hoc signing."],
+                  check=True, timeout=30,
+              )
+              release = find_release()
+          require_draft(release)
+
+          def assets_by_name(release):
+              return {asset["name"]: asset for asset in release["assets"]}
+
+          expected = {}
+          pending = []
+          existing = assets_by_name(release)
+          for path in (artifact, inventory, notices):
+              with path.open("rb") as stream:
+                  digest = "sha256:" + file_digest(stream, "sha256").hexdigest()
+              expected[path.name] = (path.stat().st_size, digest)
+              asset = existing.get(path.name)
+              if asset is None:
+                  pending.append(str(path))
+              elif (asset["size"], asset["digest"]) != expected[path.name] or asset["state"] != "uploaded":
+                  raise SystemExit(f"An existing draft asset differs from the native build: {path.name}")
+          if pending:
+              subprocess.run(["gh", "release", "upload", tag, "--repo", repo, *pending], check=True, timeout=300)
+
+          release = find_release()
+          require_draft(release)
+          uploaded = assets_by_name(release)
+          for name, (size, digest) in expected.items():
+              asset = uploaded[name]
+              assert (asset["size"], asset["digest"], asset["state"]) == (size, digest, "uploaded")
+              print(f"Verified draft asset {name}: {digest}")
+          print(f"Draft release: {release['html_url']}")
+          PY
