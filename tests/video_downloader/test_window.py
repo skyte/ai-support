@@ -532,6 +532,42 @@ print('{"downloaded": true}', flush=True)
         ):
             self.window._download.click()
 
+    def test_running_downloads_share_the_total_speed_limit(self):
+        from .test_hls import _video
+
+        body = _video("mp4") + (160_000).to_bytes(4, "big") + b"free" + b"x" * 159_992
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            sources = ("first.mp4", "second.mp4")
+            self._configure_worker(folder, {
+                "/": ("text/html", b'<video src="/first.mp4"></video><video src="/second.mp4"></video>'),
+                **{f"/{source}": ("video/mp4", body) for source in sources},
+            }, gates=tuple(f"/{source}" for source in sources))
+            self._inspect_page("http://page.example/")
+            self.window._max_parallel.setValue(2)
+            self.window._speed_limit.setValue(0.10)
+            outputs = [folder / f"result-{i}.mp4" for i in range(2)]
+            for index, output in enumerate(outputs):
+                self.window._media.setCurrentIndex(index)
+                self._enqueue(output)
+            self._wait_for(
+                lambda: all((folder / f"{source}.started").exists() for source in sources), "two active transfers",
+            )
+            started = monotonic()
+            for source in sources:
+                (folder / f"{source}.release").touch()
+            self._wait_until_idle()
+            self.assertGreaterEqual(monotonic() - started, 2 * len(body) / 100_000)
+            self.assertEqual([output.read_bytes() for output in outputs], [body, body])
+
+            self.window._speed_limit.setValue(0.01)
+            output = folder / "unlimited.mp4"
+            self._enqueue(output)
+            self._wait_for(lambda: bool(self.window._table.item(2, 4).text()), "transfer in progress")
+            self.window._speed_limit.setValue(0)
+            self._wait_until_idle(seconds=5)
+            self.assertEqual(output.read_bytes(), body)
+
     def test_fifo_backfill_cap_changes_and_reserved_paths(self):
         from .test_hls import _video
 

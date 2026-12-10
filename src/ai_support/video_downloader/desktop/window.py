@@ -97,7 +97,7 @@ class DownloaderWindow(QWidget):
         self._speed_limit.setValue(self._settings.value("speed_limit_mb", 0.0, type=float))
         preferences = QFormLayout()
         preferences.addRow(folder_label, folder_row)
-        preferences.addRow("&Speed limit per download", self._speed_limit)
+        preferences.addRow("Total download &speed limit", self._speed_limit)
         self._max_parallel = QSpinBox()
         self._max_parallel.setRange(1, 4)
         self._max_parallel.setKeyboardTracking(False)
@@ -107,6 +107,7 @@ class DownloaderWindow(QWidget):
             cap = 1
         self._max_parallel.setValue(cap if 1 <= cap <= 4 else 1)
         self._queue = DownloadQueue(self._max_parallel.value(), self)
+        self._queue.set_speed_limit(round(self._speed_limit.value() * MB_BYTES))
         self._queue.changed.connect(self._queue_changed)
         self._queue.started.connect(lambda row_id: self._set_row(row_id, "Downloading…"))
         self._queue.cancelling.connect(lambda row_id: self._set_row(row_id, "Cancelling…"))
@@ -147,7 +148,7 @@ class DownloaderWindow(QWidget):
         self._media.currentIndexChanged.connect(self._show_source_details)
         self._download.clicked.connect(self._save_video)
         self._browse.clicked.connect(self._choose_folder)
-        self._speed_limit.valueChanged.connect(lambda value: self._settings.setValue("speed_limit_mb", value))
+        self._speed_limit.valueChanged.connect(self._set_speed_limit)
         self._cancel.clicked.connect(lambda: self._stop_job("Cancelled."))
         self._cancel_download.clicked.connect(self._cancel_selected)
         self._open_folder.clicked.connect(self._open_selected_folder)
@@ -236,9 +237,7 @@ class DownloaderWindow(QWidget):
         except (OSError, RuntimeError):
             self._status.setText("Could not access the selected destination.")
             return
-        request = DownloadRequest(
-            self._next_row_id, candidate["recipe"], selected, destination, round(self._speed_limit.value() * MB_BYTES),
-        )
+        request = DownloadRequest(self._next_row_id, candidate["recipe"], selected, destination)
         if not self._queue.enqueue(request):
             self._status.setText("A download already uses that destination.")
             return
@@ -261,6 +260,10 @@ class DownloaderWindow(QWidget):
     def _set_parallel_limit(self, cap: int) -> None:
         self._settings.setValue("max_parallel_downloads", cap)
         self._queue.set_limit(cap)
+
+    def _set_speed_limit(self, speed_mb: float) -> None:
+        self._settings.setValue("speed_limit_mb", speed_mb)
+        self._queue.set_speed_limit(round(speed_mb * MB_BYTES))
 
     def _queue_changed(self) -> None:
         running, queued = self._queue.counts

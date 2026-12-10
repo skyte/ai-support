@@ -50,7 +50,7 @@ def _transfer(source: Source, stage: Path, deadline: float, transfer: Transfer) 
         transfer.resolving()
         verified_url = revalidate_original_page(source.page_url, source.url, deadline)
         with HttpsProxy(
-            deadline=deadline, max_bytes=ytdlp.INSPECT_NETWORK_BYTES, pace=transfer.pace,
+            deadline=deadline, max_bytes=ytdlp.INSPECT_NETWORK_BYTES, pace=transfer.paced_chunks,
         ) as proxy:
             ytdlp.save(verified_url, source.identity, stage, source.extension, proxy=proxy, deadline=deadline, transfer=transfer)
     elif source.strategy == "browser":

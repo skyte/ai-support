@@ -1,7 +1,7 @@
 """Job-owned authenticated HTTPS tunnels for the fallback engines."""
 
 import base64
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from hmac import compare_digest
 import re
 import secrets
@@ -32,7 +32,7 @@ def proxy_environment(environment: Mapping[str, str]) -> dict[str, str]:
 
 class HttpsProxy:
     def __init__(
-        self, *, deadline: float, max_bytes: int, pace: Callable[[int, float, Event], None] | None = None,
+        self, *, deadline: float, max_bytes: int, pace: Callable[[bytes, float, Event], Iterator[bytes]] | None = None,
         dial: Callable[..., socket.socket] | None = None,
     ):
         self._deadline = deadline
@@ -96,6 +96,10 @@ class HttpsProxy:
             self._inspection_budget = None
             self._pace_media = True
         self.check_budget()
+
+    @property
+    def pacing_media(self) -> bool:
+        return self._pace_media and self._pace is not None
 
     @property
     def denials(self) -> int:
@@ -232,10 +236,12 @@ class HttpsProxy:
                 self._received += len(data)
                 self._exhausted |= self._received > self._inspection_budget
         self.check_budget()
+        chunks: Iterable[bytes] = (data,)
         if downstream and self._pace_media and self._pace is not None:
-            self._pace(len(data), self._deadline, self._stop)
-        target.settimeout(min(_IDLE_SECONDS, remaining(self._deadline)))
-        target.sendall(data)
+            chunks = self._pace(data, self._deadline, self._stop)
+        for chunk in chunks:
+            target.settimeout(min(_IDLE_SECONDS, remaining(self._deadline)))
+            target.sendall(chunk)
 
 
 def _parse_connect(request: bytes) -> tuple[bytes, bytes, dict[bytes, bytes]]:

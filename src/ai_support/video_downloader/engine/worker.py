@@ -1,8 +1,10 @@
 """Run one cancellable desktop job without importing Qt."""
 
 import json
+from math import isfinite
 from pathlib import Path
 import sys
+from threading import Lock
 from time import monotonic
 
 from ai_support.crawler import CrawlError
@@ -15,12 +17,13 @@ from .source import Source, validate_url
 from ..media.transfer import Transfer
 
 _MAX_COMMAND_BYTES = 64 * 1024
+_EVENT_LOCK = Lock()
 
 
 def run_worker() -> int:
     started = monotonic()
     try:
-        payload = sys.stdin.buffer.read(_MAX_COMMAND_BYTES + 1)
+        payload = sys.stdin.buffer.readline(_MAX_COMMAND_BYTES + 2).removesuffix(b"\n")
         if len(payload) > _MAX_COMMAND_BYTES:
             raise ValueError("Worker command too large")
         command = json.loads(payload)
@@ -34,7 +37,13 @@ def run_worker() -> int:
             validate_url(url)
             result = inspect_sources(url, started + INSPECT_SECONDS, browser=browser)
         elif command["action"] == "download":
-            transfer = Transfer(command.get("rate_limit", 0), _report_progress)
+            shared_pacing = command.get("shared_pacing", False)
+            if type(shared_pacing) is not bool:
+                raise ValueError("Invalid shared download pacing")
+            transfer = Transfer(
+                command.get("rate_limit", 0), _report_progress,
+                reserve=_reserve_bandwidth if shared_pacing else None,
+            )
             source = Source.from_command(command["source"])
             stage = Path(command["stage"])
             if not stage.is_absolute() or stage.name != "media":
@@ -64,5 +73,23 @@ def run_worker() -> int:
 
 
 def _report_progress(progress: dict) -> None:
-    sys.stderr.write("progress " + json.dumps(progress) + "\n")
-    sys.stderr.flush()
+    _emit_event("progress " + json.dumps(progress))
+
+
+def _reserve_bandwidth(size: int) -> tuple[int, float]:
+    _emit_event(f"pace {size}")
+    reply = sys.stdin.buffer.readline(64)
+    try:
+        count, timestamp = reply.split()
+        granted, ready_at = int(count), float(timestamp)
+        if reply.endswith(b"\n") and 0 < granted <= size and isfinite(ready_at):
+            return granted, ready_at
+    except ValueError:
+        pass
+    raise OSError("Could not read the download bandwidth allowance.")
+
+
+def _emit_event(event: str) -> None:
+    with _EVENT_LOCK:
+        sys.stderr.write(event + "\n")
+        sys.stderr.flush()

@@ -4,6 +4,7 @@ from collections import deque
 from dataclasses import dataclass
 from os.path import normcase
 from pathlib import Path
+from time import monotonic
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -17,12 +18,10 @@ class DownloadRequest:
     source: dict
     selected_path: Path
     destination: Path
-    rate: int
 
     @property
     def reservation(self) -> str:
         return normcase(str(self.destination))
-
 
 
 class DownloadQueue(QObject):
@@ -35,6 +34,8 @@ class DownloadQueue(QObject):
     def __init__(self, limit: int, parent: QObject) -> None:
         super().__init__(parent)
         self._limit = limit
+        self._speed_limit = 0
+        self._next_transfer = 0.0
         self._closing = False
         self._pending: deque[DownloadRequest] = deque()
         self._active: dict[int, DesktopJob] = {}
@@ -50,6 +51,19 @@ class DownloadQueue(QObject):
     def set_limit(self, limit: int) -> None:
         self._limit = limit
         self._schedule_dispatch()
+
+    def set_speed_limit(self, bytes_per_second: int) -> None:
+        self._speed_limit = bytes_per_second
+        if not bytes_per_second:
+            self._next_transfer = 0.0
+
+    def _reserve_bandwidth(self, size: int) -> tuple[int, float]:
+        if not self._speed_limit:
+            return size, 0.0
+        # Each worker holds at most one short reservation, even when it reads several streams.
+        granted = min(size, self._speed_limit // 4)
+        self._next_transfer = max(self._next_transfer, monotonic()) + granted / self._speed_limit
+        return granted, self._next_transfer
 
     def enqueue(self, request: DownloadRequest) -> bool:
         if self._closing or request.reservation in self._reservations:
@@ -73,9 +87,11 @@ class DownloadQueue(QObject):
                 continue
             command = {
                 "action": "download", "source": request.source,
-                "extension": request.destination.suffix.lower(), "rate_limit": request.rate,
+                "extension": request.destination.suffix.lower(),
             }
-            job = DesktopJob(command, DOWNLOAD_IDLE_SECONDS, self, destination=request.destination)
+            job = DesktopJob(
+                command, DOWNLOAD_IDLE_SECONDS, self, destination=request.destination, reserve=self._reserve_bandwidth,
+            )
             self._active[request.row_id] = job
             job.progress.connect(lambda progress, row_id=request.row_id: self.progress.emit(row_id, progress))
             job.completed.connect(lambda result, request=request: self._finish(request, result))

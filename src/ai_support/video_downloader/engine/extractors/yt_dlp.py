@@ -109,6 +109,11 @@ class _ProtectedUrllibRH(UrllibRH):
         super().__init__(**kwargs)
         self._proxy = proxy
 
+    def _calculate_timeout(self, request):
+        timeout = super()._calculate_timeout(request)
+        # A TLS record can take over six seconds at 0.01 MB/s shared by four jobs.
+        return max(timeout, 12) if self._proxy.pacing_media else timeout
+
     def _create_instance(self, proxies, cookiejar, legacy_ssl_support=None):
         opener = OpenerDirector()
         opener.addheaders = []

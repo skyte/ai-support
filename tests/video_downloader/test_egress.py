@@ -36,7 +36,12 @@ class ProxyTests(unittest.TestCase):
     def test_media_outgrows_the_inspection_budget_and_paces_only_downstream(self):
         calls = []
         deadline = monotonic() + 10
-        with HttpsProxy(deadline=deadline, max_bytes=6, pace=lambda *args: calls.append(args), dial=self._dial) as proxy:
+        def pace(data, deadline, stopped):
+            calls.append((data, deadline, stopped))
+            yield data[:1]
+            yield data[1:]
+
+        with HttpsProxy(deadline=deadline, max_bytes=6, pace=pace, dial=self._dial) as proxy:
             with self._client(proxy) as client:
                 client.sendall(self._request(proxy))
                 self.assertIn(b"200 Connection Established", self._reply(client))
@@ -48,7 +53,7 @@ class ProxyTests(unittest.TestCase):
                 self.assertEqual(self._read(upstream, 7), b"request")
                 upstream.sendall(b"response")
                 self.assertEqual(self._read(client, 8), b"response")
-                self.assertEqual(calls, [(8, deadline, proxy._stop)])
+                self.assertEqual(calls, [(b"response", deadline, proxy._stop)])
                 self.assertFalse(proxy._stop.is_set())
         self.assertTrue(proxy._stop.is_set())
 

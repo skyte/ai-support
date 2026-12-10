@@ -1,5 +1,6 @@
 """Own a single Qt worker process and its job files."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -9,7 +10,7 @@ from time import monotonic
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
-from ..job_policy import WINDOWS_BROWSER
+from ..job_policy import TRANSFER_CHUNK_BYTES, WINDOWS_BROWSER
 from .job_process import JobProcess
 
 
@@ -24,10 +25,14 @@ class DesktopJob(QObject):
     progress = Signal(dict)
     completed = Signal(object)
 
-    def __init__(self, command: dict, seconds: int, parent: QObject, *, destination: Path | None = None) -> None:
+    def __init__(
+        self, command: dict, seconds: int, parent: QObject, *, destination: Path | None = None,
+        reserve: Callable[[int], tuple[int, float]] | None = None,
+    ) -> None:
         super().__init__(parent)
         self.command = command
         self.destination = destination
+        self._reserve = reserve
         self.directory: TemporaryDirectory[str] | None = None
         self.process_tree: JobProcess | None = None
         self.stopped_message: str | None = None
@@ -86,8 +91,11 @@ class DesktopJob(QObject):
             except OSError:
                 pass
         self.command["browser"] = self.process_tree is not None
-        self.process.write(json.dumps(self.command, ensure_ascii=False).encode("utf-8"))
-        self.process.closeWriteChannel()
+        if self._reserve is not None:
+            self.command["shared_pacing"] = True
+        self.process.write(json.dumps(self.command, ensure_ascii=False).encode("utf-8") + b"\n")
+        if self._reserve is None:
+            self.process.closeWriteChannel()
 
     def stop(self, message: str) -> None:
         if self._settled or self.stopped_message is not None:
@@ -111,6 +119,8 @@ class DesktopJob(QObject):
     def _process_error(self, error: QProcess.ProcessError) -> None:
         if error == QProcess.ProcessError.FailedToStart:
             self._complete(JobResult(self.stopped_message or "Could not start the desktop worker."))
+        elif error == QProcess.ProcessError.WriteError:
+            self.stop("Could not send data to the desktop worker.")
 
     def _read_progress(self) -> None:
         data = bytes(self.process.readAllStandardError())
@@ -119,7 +129,9 @@ class DesktopJob(QObject):
         if self.stopped_message is not None:
             return
         for line in lines:
-            if line.startswith(b"progress ") and len(line) <= 1024:
+            if self._reserve is not None and line.startswith(b"pace "):
+                self._send_bandwidth(self._reserve, line.removeprefix(b"pace ").removesuffix(b"\r"))
+            elif line.startswith(b"progress ") and len(line) <= 1024:
                 try:
                     record = json.loads(line.removeprefix(b"progress "))
                 except (ValueError, UnicodeError):
@@ -128,6 +140,19 @@ class DesktopJob(QObject):
                     if self.destination is not None and self.timer.isActive():
                         self.timer.start(self._seconds * 1000)
                     self.progress.emit(record)
+
+    def _send_bandwidth(self, reserve: Callable[[int], tuple[int, float]], field: bytes) -> None:
+        if len(field) > len(str(TRANSFER_CHUNK_BYTES)) or not field.isdigit():
+            self.stop("The desktop worker requested invalid download bandwidth.")
+            return
+        size = int(field)
+        if not 0 < size <= TRANSFER_CHUNK_BYTES:
+            self.stop("The desktop worker requested invalid download bandwidth.")
+            return
+        granted, ready_at = reserve(size)
+        response = f"{granted} {ready_at}\n".encode("ascii")
+        if self.process.write(response) != len(response):
+            self.stop("Could not send the download bandwidth allowance.")
 
     def _process_finished(self, exit_code: int, exit_status: QProcess.ExitStatus) -> None:
         self.timer.stop()

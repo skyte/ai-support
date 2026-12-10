@@ -7,19 +7,23 @@ from time import monotonic, sleep
 
 from ai_support.crawler.public_http import read_chunks, remaining
 
-from ..job_policy import MAX_RATE, MIN_RATE
+from ..job_policy import MAX_RATE, MIN_RATE, TRANSFER_CHUNK_BYTES
 
 _PROGRESS_INTERVAL = 0.25
-_MAX_CHUNK = 64 * 1024
 
 
 class Transfer:
-    def __init__(self, limit: int = 0, report: Callable[[dict], None] | None = None):
+    def __init__(
+        self, limit: int = 0, report: Callable[[dict], None] | None = None, *,
+        reserve: Callable[[int], tuple[int, float]] | None = None,
+    ):
         if type(limit) is not int or (limit != 0 and not MIN_RATE <= limit <= MAX_RATE):
             raise ValueError("Invalid download speed limit")
         self.limit = limit
         self._report = report
         self._lock = Lock()
+        self._reserve = reserve
+        self._reservation_lock = Lock()
         self._next_read = 0.0
         self._started = monotonic()
         self._last_report = 0.0
@@ -29,17 +33,34 @@ class Transfer:
         self._segments_done = 0
 
     def chunks(self, response: HTTPResponse, *, deadline: float, max_bytes: int | None = None) -> Iterator[bytes]:
-        chunk_size = min(_MAX_CHUNK, self.limit // 4) if self.limit else _MAX_CHUNK
+        chunk_size = min(TRANSFER_CHUNK_BYTES, self.limit // 4) if self.limit else TRANSFER_CHUNK_BYTES
         for chunk in read_chunks(response, max_bytes=max_bytes, deadline=deadline, chunk_size=chunk_size):
-            self.pace(len(chunk), deadline)
-            yield chunk
+            yield from self.paced_chunks(chunk, deadline)
 
-    def pace(self, size: int, deadline: float, stopped: Event | None = None) -> None:
-        if not self.limit:
+    def paced_chunks(self, data: bytes, deadline: float, stopped: Event | None = None) -> Iterator[bytes]:
+        if self._reserve is None:
+            if self.limit:
+                with self._lock:
+                    self._next_read = max(self._next_read, monotonic()) + len(data) / self.limit
+                    scheduled = self._next_read
+                self._wait_until(scheduled, deadline, stopped)
+            yield data
             return
-        with self._lock:
-            self._next_read = max(self._next_read, monotonic()) + size / self.limit
-            scheduled = self._next_read
+
+        offset = 0
+        while offset < len(data):
+            with self._reservation_lock:
+                remaining(deadline)
+                if stopped is not None and stopped.is_set():
+                    raise OSError("The relay was closed.")
+                granted, scheduled = self._reserve(len(data) - offset)
+                self._wait_until(scheduled, deadline, stopped)
+            end = offset + granted
+            yield data[offset:end]
+            offset = end
+
+    @staticmethod
+    def _wait_until(scheduled: float, deadline: float, stopped: Event | None) -> None:
         while (delay := scheduled - monotonic()) > 0:
             timeout = min(delay, remaining(deadline))
             if stopped is None:
