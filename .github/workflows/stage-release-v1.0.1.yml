@@ -1,0 +1,151 @@
+name: Stage Skyte Tools 1.0.1
+
+on:
+  push:
+    branches: [build/stage-release-v1.0.1]
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_COMMIT: 90205c79cb2101a4b71b7eeb5efffcd9098d1575
+  RELEASE_ID: '477992909'
+  RELEASE_TAG: v1.0.1
+
+jobs:
+  package:
+    if: github.repository == 'skyte/skyte-tools' && github.ref == 'refs/heads/build/stage-release-v1.0.1'
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            runner: windows-2025
+            file: skyte-video-downloader-windows-x64.exe
+          - target: macos-arm64
+            runner: macos-15
+            file: skyte-video-downloader-macos-arm64.zip
+          - target: linux-x64
+            runner: ubuntu-24.04
+            file: skyte-video-downloader-linux-x64.tar.gz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install source and packaging dependencies
+        run: python -m pip install ".[video-downloader,test,package]"
+      - name: Check OpenSSL
+        run: openssl version
+      - name: Install Chromium
+        if: runner.os == 'Windows'
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: '0'
+        run: python -m playwright install chromium --only-shell
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth fonts-dejavu-core libdbus-1-3 libfontconfig1 libglib2.0-0t64 libegl1 libgl1 libx11-xcb1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0
+      - name: Run source tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PLAYWRIGHT_BROWSERS_PATH: '0'
+        run: python -W error -m unittest discover -s tests
+      - name: Build native artifact
+        run: python scripts/package_video_downloader.py
+      - name: Smoke test Windows or macOS artifact
+        if: runner.os != 'Linux'
+        run: python scripts/smoke_video_downloader.py --artifact "dist/${{ matrix.file }}"
+      - name: Smoke test Linux artifact
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python scripts/smoke_video_downloader.py --artifact "dist/${{ matrix.file }}"
+      - name: Attach verified files to the v1.0.1 draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_FILE: ${{ matrix.file }}
+          BUILD_TARGET: ${{ matrix.target }}
+        run: |
+          python - <<'PY'
+          from hashlib import file_digest
+          from http.client import HTTPSConnection
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          from urllib.parse import urlencode
+
+          release_tag = os.environ["RELEASE_TAG"]
+          source = os.environ["SOURCE_COMMIT"]
+          endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/releases/{int(os.environ['RELEASE_ID'])}"
+          artifact = Path("dist") / os.environ["ARTIFACT_FILE"]
+          inventory = artifact.with_name(artifact.name + ".build.json")
+          notices = artifact.with_name(artifact.name + ".notices.zip")
+          manifest = json.loads(inventory.read_text(encoding="utf-8"))
+
+          def sha256(path):
+              with path.open("rb") as stream:
+                  return file_digest(stream, "sha256").hexdigest()
+
+          architectures = {"windows-x64": "amd64", "macos-arm64": "arm64", "linux-x64": "x86_64"}
+          if (
+              manifest["source"] != {"commit": source, "dirty": False}
+              or manifest["version"] != release_tag.removeprefix("v")
+              or manifest["architecture"].lower() != architectures[os.environ["BUILD_TARGET"]]
+              or manifest["artifact"]["sha256"] != sha256(artifact)
+              or manifest["notices"]["sha256"] != sha256(notices)
+          ):
+              raise SystemExit("Build inventory does not match the release source, target or files.")
+
+          def draft():
+              data = json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=30))
+              if not data["draft"] or data["tag_name"] != release_tag or data["target_commitish"] != source:
+                  raise SystemExit("The upload destination is not the expected unpublished release.")
+              return data
+
+          def upload(file, size):
+              headers = {
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "Skyte Tools release staging",
+                  "Content-Type": "application/octet-stream",
+                  "Content-Length": str(size),
+              }
+              connection = HTTPSConnection("uploads.github.com", timeout=180)
+              try:
+                  with file.open("rb") as stream:
+                      connection.request("POST", f"/{endpoint}/assets?" + urlencode({"name": file.name}), stream, headers)
+                      response = connection.getresponse()
+                      if response.status != 201:
+                          raise SystemExit(f"GitHub could not upload {file.name}. HTTP {response.status}.")
+                      return json.loads(response.read())
+              finally:
+                  connection.close()
+
+          draft_assets = {asset["name"]: asset for asset in draft()["assets"]}
+          expected = {}
+          for file in (artifact, inventory, notices):
+              digest = "sha256:" + sha256(file)
+              size = file.stat().st_size
+              asset = draft_assets.get(file.name)
+              if asset is None:
+                  asset = upload(file, size)
+              if (asset["size"], asset["digest"], asset["state"]) != (size, digest, "uploaded"):
+                  raise SystemExit(f"Draft asset did not match the verified build: {file.name}")
+              expected[file.name] = digest
+              print(f"Verified draft asset {file.name}: {digest}")
+          final = draft()
+          actual = {asset["name"]: asset["digest"] for asset in final["assets"]}
+          if not expected.items() <= actual.items():
+              raise SystemExit("The draft is missing verified assets.")
+          print(f"Draft release: {final['html_url']}")
+          PY
