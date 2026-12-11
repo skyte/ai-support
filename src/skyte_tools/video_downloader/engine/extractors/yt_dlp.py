@@ -107,11 +107,15 @@ class _HttpsRedirect(RedirectHandler):
 class _ProtectedUrllibRH(UrllibRH):
     _SUPPORTED_URL_SCHEMES = ("https",)
 
-    def __init__(self, proxy: HttpsProxy, **kwargs):
+    def __init__(self, proxy: HttpsProxy, *, pausable: bool = False, **kwargs):
         super().__init__(**kwargs)
         self._proxy = proxy
+        self._pausable = pausable
 
     def _calculate_timeout(self, request):
+        if self._pausable and self._proxy.pacing_media:
+            # The relay bounds upstream I/O. The desktop can hold its loopback response until Resume.
+            return None
         timeout = super()._calculate_timeout(request)
         # A TLS record can take over six seconds at 0.01 MB/s shared by four jobs.
         return max(timeout, 12) if self._proxy.pacing_media else timeout
@@ -128,9 +132,10 @@ class _ProtectedUrllibRH(UrllibRH):
 
 
 class _ProtectedDL(YoutubeDL):
-    def __init__(self, proxy: HttpsProxy, deadline: float):
+    def __init__(self, proxy: HttpsProxy, deadline: float, *, pausable: bool = False):
         self._proxy = proxy
         self._deadline = deadline
+        self._pausable = pausable
         self._responses = WeakSet()
         self.transfer_url: str | None = None
         super().__init__({
@@ -153,7 +158,9 @@ class _ProtectedDL(YoutubeDL):
             super().close()
 
     def build_request_director(self, handlers, preferences=None):
-        return super().build_request_director([lambda **options: _ProtectedUrllibRH(self._proxy, **options)])
+        return super().build_request_director([
+            lambda **options: _ProtectedUrllibRH(self._proxy, pausable=self._pausable, **options),
+        ])
 
     def limit_extraction(self) -> None:
         self._deadline = min(self._deadline, monotonic() + 30)
@@ -185,9 +192,9 @@ class _ProtectedDL(YoutubeDL):
 
 
 @contextmanager
-def _engine(proxy: HttpsProxy, deadline: float):
+def _engine(proxy: HttpsProxy, deadline: float, *, pausable: bool = False):
     plugin_dirs.value = []
-    with _ProtectedDL(proxy, deadline) as engine:
+    with _ProtectedDL(proxy, deadline, pausable=pausable) as engine:
         yield engine
 
 
@@ -379,7 +386,10 @@ def save(
     proxy: HttpsProxy, deadline: float, transfer: Transfer,
 ) -> None:
     try:
-        with _engine(proxy, deadline) as engine, TemporaryDirectory(prefix="extract-", dir=stage.parent) as work:
+        with (
+            _engine(proxy, deadline, pausable=transfer.shared_pacing) as engine,
+            TemporaryDirectory(prefix="extract-", dir=stage.parent) as work,
+        ):
             engine.limit_extraction()
             info = _one_video(engine, url)
             engine.end_extraction(deadline)

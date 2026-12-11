@@ -15,7 +15,7 @@ _PROGRESS_INTERVAL = 0.25
 class Transfer:
     def __init__(
         self, limit: int = 0, report: Callable[[dict], None] | None = None, *,
-        reserve: Callable[[int], tuple[int, float]] | None = None,
+        reserve: Callable[[int], tuple[int, float, float]] | None = None,
     ):
         if type(limit) is not int or (limit != 0 and not MIN_RATE <= limit <= MAX_RATE):
             raise ValueError("Invalid download speed limit")
@@ -31,6 +31,10 @@ class Transfer:
         self._total: int | None = None
         self._segments = 0
         self._segments_done = 0
+
+    @property
+    def shared_pacing(self) -> bool:
+        return self._reserve is not None
 
     def chunks(self, response: HTTPResponse, *, deadline: float, max_bytes: int | None = None) -> Iterator[bytes]:
         chunk_size = min(TRANSFER_CHUNK_BYTES, self.limit // 4) if self.limit else TRANSFER_CHUNK_BYTES
@@ -53,7 +57,10 @@ class Transfer:
                 remaining(deadline)
                 if stopped is not None and stopped.is_set():
                     raise OSError("The relay was closed.")
-                granted, scheduled = self._reserve(len(data) - offset)
+                granted, scheduled, paused_for = self._reserve(len(data) - offset)
+                if paused_for:
+                    with self._lock:
+                        self._started += paused_for
                 self._wait_until(scheduled, deadline, stopped)
             end = offset + granted
             yield data[offset:end]

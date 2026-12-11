@@ -76,14 +76,18 @@ def _report_progress(progress: dict) -> None:
     _emit_event("progress " + json.dumps(progress))
 
 
-def _reserve_bandwidth(size: int) -> tuple[int, float]:
+def _reserve_bandwidth(size: int) -> tuple[int, float, float]:
     _emit_event(f"pace {size}")
     reply = sys.stdin.buffer.readline(64)
     try:
-        count, timestamp = reply.split()
-        granted, ready_at = int(count), float(timestamp)
-        if reply.endswith(b"\n") and 0 < granted <= size and isfinite(ready_at):
-            return granted, ready_at
+        count, timestamp, *pause = reply.split()
+        paused_for, = pause or (b"0",)
+        granted, ready_at, paused_seconds = int(count), float(timestamp), float(paused_for)
+        if (
+            reply.endswith(b"\n") and 0 < granted <= size and isfinite(ready_at)
+            and isfinite(paused_seconds) and paused_seconds >= 0
+        ):
+            return granted, ready_at, paused_seconds
     except ValueError:
         pass
     raise OSError("Could not read the download bandwidth allowance.")

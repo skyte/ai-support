@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 import json
 from pathlib import Path
 import sys
@@ -24,8 +25,15 @@ class JobResult:
     published: bool = False
 
 
+class PauseState(Enum):
+    RUNNING = "Downloading…"
+    PAUSING = "Pausing…"
+    PAUSED = "Paused"
+
+
 class DesktopJob(QObject):
     progress = Signal(dict)
+    pause_changed = Signal(object)
     completed = Signal(object)
 
     def __init__(
@@ -50,6 +58,9 @@ class DesktopJob(QObject):
         self._seconds = seconds
         self._progress_output = b""
         self._settled = False
+        self._processing = False
+        self._pause_requested = False
+        self._held_bandwidth: tuple[int, float] | None = None
 
     def start(self) -> None:
         if self.destination is not None:
@@ -100,6 +111,38 @@ class DesktopJob(QObject):
         self.process.write(json.dumps(self.command, ensure_ascii=False).encode("utf-8") + b"\n")
         if self._reserve is None:
             self.process.closeWriteChannel()
+        else:
+            self.pause_changed.emit(self.pause_state)
+
+    @property
+    def can_pause(self) -> bool:
+        return (
+            self._reserve is not None and not self._settled and not self._processing and self.stopped_message is None
+            and self.process.state() == QProcess.ProcessState.Running
+        )
+
+    @property
+    def pause_state(self) -> PauseState:
+        if self._held_bandwidth is not None:
+            return PauseState.PAUSED
+        return PauseState.PAUSING if self._pause_requested else PauseState.RUNNING
+
+    def toggle_pause(self) -> None:
+        if not self.can_pause:
+            return
+        if self._pause_requested:
+            self._resume_transfer()
+        else:
+            self._pause_requested = True
+        self.pause_changed.emit(self.pause_state)
+
+    def _resume_transfer(self) -> None:
+        self._pause_requested = False
+        if self._held_bandwidth is not None:
+            size, paused_at = self._held_bandwidth
+            self._held_bandwidth = None
+            self.timer.start(self._seconds * 1000)
+            self._send_bandwidth(size, monotonic() - paused_at)
 
     def stop(self, message: str) -> None:
         if self._settled or self.stopped_message is not None:
@@ -134,27 +177,40 @@ class DesktopJob(QObject):
             return
         for line in lines:
             if self._reserve is not None and line.startswith(b"pace "):
-                self._send_bandwidth(self._reserve, line.removeprefix(b"pace ").removesuffix(b"\r"))
+                self._request_bandwidth(line.removeprefix(b"pace ").removesuffix(b"\r"))
             elif line.startswith(b"progress ") and len(line) <= 1024:
                 try:
                     record = json.loads(line.removeprefix(b"progress "))
                 except (ValueError, UnicodeError):
                     continue
                 if isinstance(record, dict):
+                    if record.get("processing") is True:
+                        self._processing = True
+                        if self._pause_requested:
+                            self._resume_transfer()
                     if self.destination is not None and self.timer.isActive():
                         self.timer.start(self._seconds * 1000)
                     self.progress.emit(record)
 
-    def _send_bandwidth(self, reserve: Callable[[int], tuple[int, float]], field: bytes) -> None:
+    def _request_bandwidth(self, field: bytes) -> None:
         if len(field) > len(str(TRANSFER_CHUNK_BYTES)) or not field.isdigit():
             self.stop("The desktop worker requested invalid download bandwidth.")
             return
         size = int(field)
-        if not 0 < size <= TRANSFER_CHUNK_BYTES:
+        if not 0 < size <= TRANSFER_CHUNK_BYTES or self._held_bandwidth is not None:
             self.stop("The desktop worker requested invalid download bandwidth.")
             return
-        granted, ready_at = reserve(size)
-        response = f"{granted} {ready_at}\n".encode("ascii")
+        if self._pause_requested:
+            self._held_bandwidth = (size, monotonic())
+            self.timer.stop()
+            self.pause_changed.emit(self.pause_state)
+        else:
+            self._send_bandwidth(size)
+
+    def _send_bandwidth(self, size: int, paused_for: float = 0.0) -> None:
+        assert self._reserve is not None
+        granted, ready_at = self._reserve(size)
+        response = f"{granted} {ready_at} {paused_for:.6f}\n".encode("ascii")
         if self.process.write(response) != len(response):
             self.stop("Could not send the download bandwidth allowance.")
 

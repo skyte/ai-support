@@ -438,11 +438,61 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
                 sleep(0.01)
             self.assertTrue(partial.exists())
             self.window._table.selectRow(1)
+            self.window._pause_download.click()
+            self._wait_for(lambda: self._row_status(1) == "Paused", "download to pause before cancellation")
             self.window._cancel_download.click()
             self._wait_until_idle()
             self.assertEqual(self._row_status(), "Cancelled.")
             self.assertFalse(cancelled.exists())
             self.assertFalse(partial.parent.exists())
+
+    def test_pause_resume_preserves_progress_and_queue_slot(self):
+        from PySide6.QtTest import QTest
+
+        video = make_video("mp4") + (240_000).to_bytes(4, "big") + b"free" + b"x" * 239_992
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self._configure_worker(folder, {
+                "/": ("text/html", b'<video src="/video.mp4"></video>'),
+                "/video.mp4": ("video/mp4", video),
+            })
+            self._inspect_page("http://page.example/")
+            self.window._speed_limit_enabled.setChecked(True)
+            self.window._speed_limit.setValue(0.10)
+            first = folder / "first.mp4"
+            second = folder / "second.mp4"
+            self._enqueue(first)
+            self._wait_for(lambda: bool(self.window._table.item(0, 4).text()), "transfer progress")
+            job = self.window._queue._active[0]
+            stage = Path(job.command["stage"])
+            self.assertTrue(self.window._pause_download.isEnabled())
+            self.window._pause_download.click()
+            self._wait_for(lambda: self._row_status(0) == "Paused", "download to pause")
+            self.assertFalse(job.timer.isActive())
+            self.assertEqual(self.window._pause_download.text(), "Resume")
+            progress = self.window._table.item(0, 2).text()
+            size = stage.stat().st_size
+            self.assertGreater(size, 0)
+
+            self._enqueue(second)
+            QTest.qWait(350)
+            self.assertEqual(stage.stat().st_size, size)
+            self.assertEqual(self.window._table.item(0, 2).text(), progress)
+            self.assertEqual(self._row_status(1), "Queued")
+            self.assertFalse(self.window._pause_download.isEnabled())
+            self.assertEqual(self.window._download_counts.text(), "0 running · 1 paused · 1 queued")
+
+            self.window._table.selectRow(0)
+            self.window._pause_download.click()
+            self.assertTrue(job.timer.isActive())
+            self.assertIs(self.window._queue._active[0], job)
+            self.assertEqual(self._row_status(0), "Downloading…")
+            self.window._speed_limit_enabled.setChecked(False)
+            self._wait_until_idle()
+            self.assertEqual(first.read_bytes(), video)
+            self.assertEqual(second.read_bytes(), video)
+            self.assertFalse(self.window._pause_download.isEnabled())
+            self.assertEqual(list(folder.glob(".skyte-tools-*")), [])
 
     def test_prefers_fallback_mp4_for_the_site(self):
         body = make_video("mp4")

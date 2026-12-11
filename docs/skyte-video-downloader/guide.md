@@ -26,6 +26,8 @@ Video downloads use the available disk space and destination filesystem capacity
 
 The desktop tool remembers the default download folder and the **Limit total download speed** setting. Uncheck it to remove the shared cap during active downloads. The rate is remembered for when you turn the limit back on. The current session lists queued and completed downloads. **Max parallel downloads** accepts 1–4 and defaults to 1. Inspection can run alongside downloading. **Open folder** opens the selected completed download’s destination directory. **Clear finished** removes finished rows and retains saved files. It displays the media name and size when discoverable, suggests a filesystem-safe name, and shows progress and estimated time remaining based on bytes or HLS segments. HLS sizes derived from playlist bitrate are estimates.
 
+Select an active download and click **Pause** to hold it at the next transfer chunk. **Resume** continues the same job. A paused download keeps its queue slot and partial data for the current session, and its inactivity timer stops until it resumes. If the server closes the connection, the usual retry and resumption rules apply.
+
 The downloader recognizes the fallback player used by BDSMShip and LewdTeen from its video page and CDN playlist URL patterns. It reads the public player frame and places its direct MP4 first. The downloader fetches up to three byte ranges at a time, verifies the same strong ETag and requested offsets on every response, and retries interrupted ranges.
 
 Run `python -m unittest discover -s tests` for the local fixtures. The desktop and media tests use the `video-downloader` extra. The HTTPS fixtures use OpenSSL on `PATH` to generate temporary test credentials.

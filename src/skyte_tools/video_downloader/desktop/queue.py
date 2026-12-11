@@ -9,7 +9,7 @@ from time import monotonic
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..job_policy import DOWNLOAD_IDLE_SECONDS
-from .desktop_job import DesktopJob, JobResult
+from .desktop_job import DesktopJob, JobResult, PauseState
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,7 @@ class DownloadQueue(QObject):
     changed = Signal()
     started = Signal(int)
     cancelling = Signal(int)
+    pause_changed = Signal(int, object)
     progress = Signal(int, dict)
     completed = Signal(object, object)
 
@@ -47,6 +48,10 @@ class DownloadQueue(QObject):
     @property
     def counts(self) -> tuple[int, int]:
         return len(self._active), len(self._pending)
+
+    @property
+    def paused_count(self) -> int:
+        return sum(job.can_pause and job.pause_state == PauseState.PAUSED for job in self._active.values())
 
     def set_limit(self, limit: int) -> None:
         self._limit = limit
@@ -93,6 +98,7 @@ class DownloadQueue(QObject):
                 command, DOWNLOAD_IDLE_SECONDS, self, destination=request.destination, reserve=self._reserve_bandwidth,
             )
             self._active[request.row_id] = job
+            job.pause_changed.connect(lambda state, row_id=request.row_id: self.pause_changed.emit(row_id, state))
             job.progress.connect(lambda progress, row_id=request.row_id: self.progress.emit(row_id, progress))
             job.completed.connect(lambda result, request=request: self._finish(request, result))
             self.started.emit(request.row_id)
@@ -109,6 +115,17 @@ class DownloadQueue(QObject):
         except (OSError, RuntimeError):
             return "Could not access the selected destination."
         return ""
+
+    def pause_state(self, row_id: int | None) -> PauseState | None:
+        job = self._active.get(row_id)
+        if not self._closing and job is not None and job.can_pause:
+            return job.pause_state
+        return None
+
+    def toggle_pause(self, row_id: int | None) -> None:
+        job = self._active.get(row_id)
+        if not self._closing and job is not None:
+            job.toggle_pause()
 
     def can_cancel(self, row_id: int | None) -> bool:
         if self._closing or row_id is None:

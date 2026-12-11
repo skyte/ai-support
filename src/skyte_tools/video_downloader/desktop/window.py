@@ -36,7 +36,7 @@ from skyte_tools.crawler.public_http import MAX_URL_LENGTH
 from ..filename import filename_error
 from ..job_policy import INSPECT_SECONDS, MAX_RATE, MB_BYTES, MIN_RATE
 from .appearance import ProgressDelegate, style_window, update_style
-from .desktop_job import DesktopJob, JobResult
+from .desktop_job import DesktopJob, JobResult, PauseState
 from .queue import DownloadQueue, DownloadRequest
 
 
@@ -123,6 +123,7 @@ class DownloaderWindow(QWidget):
         self._extension.setProperty("muted", True)
         self._download = QPushButton("Add to downloads")
         self._cancel = QPushButton("Cancel search")
+        self._pause_download = QPushButton("Pause")
         self._cancel_download = QPushButton("Cancel download")
         self._open_folder = QPushButton("Open folder")
         self._clear_finished = QPushButton("Clear finished")
@@ -177,8 +178,9 @@ class DownloaderWindow(QWidget):
         self._queue = DownloadQueue(self._max_parallel.value(), self)
         self._queue.set_speed_limit(self._effective_speed_limit())
         self._queue.changed.connect(self._queue_changed)
-        self._queue.started.connect(lambda row_id: self._set_row(row_id, "Downloading…"))
+        self._queue.started.connect(lambda row_id: self._set_row(row_id, PauseState.RUNNING.value))
         self._queue.cancelling.connect(lambda row_id: self._set_row(row_id, "Cancelling…"))
+        self._queue.pause_changed.connect(self._show_download_pause)
         self._queue.progress.connect(self._show_download_progress)
         self._queue.completed.connect(self._finish_download)
         self._download_counts = QLabel()
@@ -201,6 +203,7 @@ class DownloaderWindow(QWidget):
         self._speed_limit_enabled.toggled.connect(self._set_speed_limit)
         self._speed_limit.valueChanged.connect(self._set_speed_limit)
         self._cancel.clicked.connect(lambda: self._stop_job("Cancelled."))
+        self._pause_download.clicked.connect(lambda: self._queue.toggle_pause(self._selected_row_id()))
         self._cancel_download.clicked.connect(self._cancel_selected)
         self._open_folder.clicked.connect(self._open_selected_folder)
         self._clear_finished.clicked.connect(self._clear_finished_rows)
@@ -210,7 +213,8 @@ class DownloaderWindow(QWidget):
         tab_order = (
             self._url, self._inspect, self._cancel, self._media, self._filename, self._folder, self._browse,
             self._download, self._settings_button, self._appearance, self._speed_limit_enabled, self._speed_limit,
-            self._max_parallel, self._table, self._open_folder, self._cancel_download, self._clear_finished,
+            self._max_parallel, self._table, self._open_folder, self._pause_download, self._cancel_download,
+            self._clear_finished,
         )
         for first, second in zip(tab_order, tab_order[1:]):
             QWidget.setTabOrder(first, second)
@@ -356,6 +360,7 @@ class DownloaderWindow(QWidget):
         actions = QHBoxLayout(self._row_actions)
         actions.setContentsMargins(0, 0, 0, 0)
         actions.addWidget(self._open_folder)
+        actions.addWidget(self._pause_download)
         actions.addWidget(self._cancel_download)
         actions.addStretch()
         actions.addWidget(self._clear_finished)
@@ -501,8 +506,10 @@ class DownloaderWindow(QWidget):
         self._queue.set_speed_limit(self._effective_speed_limit())
 
     def _queue_changed(self) -> None:
-        running, queued = self._queue.counts
-        self._download_counts.setText(f"{running} running · {queued} queued")
+        active, queued = self._queue.counts
+        paused = self._queue.paused_count
+        pause_count = f" · {paused} paused" if paused else ""
+        self._download_counts.setText(f"{active - paused} running{pause_count} · {queued} queued")
         self._update_download_actions()
 
     def _add_download_row(self, request: DownloadRequest) -> None:
@@ -537,8 +544,11 @@ class DownloaderWindow(QWidget):
     def _update_download_actions(self) -> None:
         row_id = self._selected_row_id()
         row = self._rows.get(row_id)
+        pause = self._queue.pause_state(row_id)
         self._row_actions.setVisible(bool(self._rows))
         self._download_counts.setVisible(bool(self._rows))
+        self._pause_download.setEnabled(pause is not None)
+        self._pause_download.setText("Resume" if pause in (PauseState.PAUSING, PauseState.PAUSED) else "Pause")
         self._cancel_download.setEnabled(not self._closing and self._queue.can_cancel(row_id))
         self._open_folder.setEnabled(not self._closing and row is not None and row.saved_parent is not None)
         self._clear_finished.setEnabled(not self._closing and any(row.finished for row in self._rows.values()))
@@ -571,13 +581,22 @@ class DownloaderWindow(QWidget):
     def _cancel_selected(self) -> None:
         self._queue.cancel(self._selected_row_id())
 
+    def _show_download_pause(self, row_id: int, state: PauseState) -> None:
+        row = self._table.row(self._rows[row_id].item)
+        progress = self._table.item(row, 2)
+        self._set_row(row_id, state.value, progress.text(), fraction=progress.data(Qt.ItemDataRole.UserRole))
+        self._queue_changed()
+
     def _show_download_progress(self, row_id: int, progress: dict) -> None:
+        state = self._queue.pause_state(row_id) or PauseState.RUNNING
         if progress.get("resolving"):
-            self._set_row(row_id, "Finding the selected video again…")
+            if state == PauseState.RUNNING:
+                self._set_row(row_id, "Finding the selected video again…")
             return
         try:
             if progress["processing"]:
                 self._set_row(row_id, "Preparing the video…")
+                self._queue_changed()
                 return
             amount = _format_size(progress["received"])
             if progress["total_bytes"]:
@@ -587,6 +606,9 @@ class DownloaderWindow(QWidget):
                 percent = max(0, min(99, int(fraction * 100)))
                 amount = f"{percent}% · {amount}"
                 fraction = percent / 100
+            if state != PauseState.RUNNING:
+                self._set_row(row_id, state.value, amount, fraction=fraction)
+                return
             speed = f"{progress['rate'] / MB_BYTES:.2f} MB/s" if progress["rate"] > 0 else ""
             eta = ""
             if progress["eta_seconds"] is not None:
@@ -595,7 +617,7 @@ class DownloaderWindow(QWidget):
                 eta = f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
         except (KeyError, TypeError, ValueError, OverflowError):
             return
-        self._set_row(row_id, "Downloading…", amount, speed, eta, fraction=fraction)
+        self._set_row(row_id, state.value, amount, speed, eta, fraction=fraction)
 
     def _finish_download(self, request: DownloadRequest, result: JobResult) -> None:
         row = self._rows[request.row_id]
