@@ -1,8 +1,63 @@
 """Window styling and queue progress rendering."""
 
-from PySide6.QtCore import QModelIndex, Qt
-from PySide6.QtGui import QColor, QPainter, QPalette
-from PySide6.QtWidgets import QStyledItemDelegate, QStyleOptionViewItem, QWidget
+from PySide6.QtCore import QModelIndex, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPalette, QPen, QPolygonF
+from PySide6.QtWidgets import (
+    QAbstractSpinBox, QProxyStyle, QStyle, QStyledItemDelegate, QStyleOptionComplex, QStyleOptionSpinBox,
+    QStyleOptionViewItem, QWidget,
+)
+
+
+class DownloaderStyle(QProxyStyle):
+    def __init__(self) -> None:
+        super().__init__("Fusion")
+
+    def drawComplexControl(
+        self, control: QStyle.ComplexControl, option: QStyleOptionComplex, painter: QPainter,
+        widget: QWidget | None = None,
+    ) -> None:
+        if widget is None or control not in (QStyle.ComplexControl.CC_ComboBox, QStyle.ComplexControl.CC_SpinBox):
+            super().drawComplexControl(control, option, painter, widget)
+            return
+
+        palette = widget.window().palette()
+        state = option.state
+        enabled = bool(state & QStyle.StateFlag.State_Enabled)
+        active = enabled and bool(state & (QStyle.StateFlag.State_HasFocus | QStyle.StateFlag.State_On))
+        outline = palette.link() if active else palette.mid() if enabled else palette.midlight()
+        width = 2 if active else 1
+        inset = width / 2
+        rect = QRectF(option.rect).adjusted(inset, inset, -inset, -inset)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(outline, width))
+        painter.setBrush(palette.base())
+        painter.drawRoundedRect(rect, 6, 6)
+
+        if isinstance(option, QStyleOptionSpinBox):
+            steps = option.stepEnabled
+            arrows = (
+                (QStyle.SubControl.SC_SpinBoxUp, bool(steps & QAbstractSpinBox.StepEnabledFlag.StepUpEnabled), -1),
+                (QStyle.SubControl.SC_SpinBoxDown, bool(steps & QAbstractSpinBox.StepEnabledFlag.StepDownEnabled), 1),
+            )
+        else:
+            arrows = ((QStyle.SubControl.SC_ComboBoxArrow, True, 1),)
+        for part, can_step, direction in arrows:
+            if not option.subControls & part:
+                continue
+            available = enabled and can_step
+            group = QPalette.ColorGroup.Active if available else QPalette.ColorGroup.Disabled
+            color = palette.color(group, QPalette.ColorRole.ButtonText)
+            if available and state & QStyle.StateFlag.State_MouseOver and option.activeSubControls & part:
+                color = palette.link().color()
+            center = QRectF(widget.style().subControlRect(control, option, part, widget)).center()
+            painter.setPen(QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            half_height = direction * 2
+            painter.drawPolyline(QPolygonF((
+                center + QPointF(-4, -half_height), center + QPointF(0, half_height),
+                center + QPointF(4, -half_height),
+            )))
+        painter.restore()
 
 
 def style_window(window: QWidget, scheme: Qt.ColorScheme) -> None:
@@ -34,7 +89,7 @@ def style_window(window: QWidget, scheme: Qt.ColorScheme) -> None:
         QLabel#feedback {{ color: {muted}; font-size: 13px; }}
         QLabel#feedback[error="true"] {{ color: {error}; }}
         QLabel#emptyDownloads {{ color: {text}; font-size: 18px; font-weight: 600; }}
-        QLineEdit, QComboBox, QAbstractSpinBox {{
+        QLineEdit {{
             background: {field};
             border: 1px solid {control_border};
             border-radius: 6px;
@@ -42,12 +97,30 @@ def style_window(window: QWidget, scheme: Qt.ColorScheme) -> None:
             padding: 0 10px;
         }}
         QLineEdit[readOnly="true"] {{ color: {muted}; }}
+        QComboBox, QAbstractSpinBox {{ padding: 0 10px; }}
+        QComboBox {{ min-height: 34px; combobox-popup: 0; }}
+        QAbstractSpinBox {{ background: {field}; min-height: 28px; max-height: 30px; }}
+        QAbstractSpinBox QLineEdit {{ border: 0; min-height: 0; padding: 0; }}
+        QAbstractSpinBox QLineEdit:focus {{ border: 0; }}
+        QComboBox:disabled, QAbstractSpinBox:disabled QLineEdit {{ color: {disabled}; }}
         QComboBox QAbstractItemView {{
             color: {text};
             background: {surface};
+            border: 1px solid {border};
+            border-radius: 8px;
+            padding: 4px;
             selection-background-color: {selected};
             selection-color: {text};
             outline: 0;
+        }}
+        QComboBox QAbstractItemView::item {{
+            border-radius: 4px;
+            min-height: 22px;
+            padding: 4px 8px;
+        }}
+        QComboBox QAbstractItemView::item:hover, QComboBox QAbstractItemView::item:selected {{
+            background: {selected};
+            color: {text};
         }}
         QPushButton {{
             background: {button_fill};
@@ -61,10 +134,10 @@ def style_window(window: QWidget, scheme: Qt.ColorScheme) -> None:
         QPushButton:checked {{ background: {selected}; }}
         QPushButton:pressed {{ background: {field}; }}
         QPushButton:hover, QPushButton:checked, QPushButton:pressed {{ border-color: {button_active_border}; }}
-        QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus, QPushButton:focus, QTableWidget:focus {{
+        QLineEdit:focus, QPushButton:focus, QTableWidget:focus {{
             border: 2px solid {focus};
         }}
-        QPushButton:disabled, QAbstractSpinBox:disabled {{
+        QPushButton:disabled {{
             background: {field}; color: {disabled}; border-color: {border};
         }}
         QTableWidget {{
@@ -89,7 +162,10 @@ def style_window(window: QWidget, scheme: Qt.ColorScheme) -> None:
         }}
     """)
     palette = window.palette()
+    palette.setColor(QPalette.ColorRole.Base, QColor(field))
+    palette.setColor(QPalette.ColorRole.Mid, QColor(control_border))
     palette.setColor(QPalette.ColorRole.ButtonText, QColor(text))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor(disabled))
     palette.setColor(QPalette.ColorRole.Highlight, QColor(highlight))
     palette.setColor(QPalette.ColorRole.HighlightedText, QColor(highlight_text))
     palette.setColor(QPalette.ColorRole.Link, QColor(focus))

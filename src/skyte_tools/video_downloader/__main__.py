@@ -21,10 +21,11 @@ def main() -> int:
         )
         return 1
 
+    from .desktop.appearance import DownloaderStyle
     from .desktop.window import DownloaderWindow
 
     app = QApplication(sys.argv)
-    app.setStyle("Fusion")
+    app.setStyle(DownloaderStyle())
     app.setApplicationVersion(__version__)
     window = DownloaderWindow()
     app.setApplicationDisplayName(window.windowTitle())

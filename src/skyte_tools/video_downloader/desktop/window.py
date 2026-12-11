@@ -41,6 +41,11 @@ from .queue import DownloadQueue, DownloadRequest
 
 
 _DEFAULT_SPEED_LIMIT_MB = 5.0
+_APPEARANCE_SCHEMES = {
+    "system": Qt.ColorScheme.Unknown,
+    "light": Qt.ColorScheme.Light,
+    "dark": Qt.ColorScheme.Dark,
+}
 
 
 class _SearchActivityBar(QProgressBar):
@@ -92,6 +97,12 @@ class DownloaderWindow(QWidget):
         self._rows: dict[int, DownloadRow] = {}
         self._next_row_id = 0
         self._settings = settings if settings is not None else QSettings("Skyte Tools", "Video Downloader")
+        self._appearance = QComboBox()
+        self._appearance.setMinimumWidth(120)
+        for appearance in _APPEARANCE_SCHEMES:
+            self._appearance.addItem(appearance.capitalize(), appearance)
+        saved_appearance = self._settings.value("appearance", "system", type=str)
+        self._appearance.setCurrentIndex(max(0, self._appearance.findData(saved_appearance)))
 
         self._url = QLineEdit()
         self._url.setMaxLength(MAX_URL_LENGTH + 1)
@@ -149,7 +160,6 @@ class DownloaderWindow(QWidget):
             self._settings.value("speed_limit_enabled", saved_speed > 0, type=bool),
         )
         self._speed_limit = QDoubleSpinBox()
-        self._speed_limit.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.PlusMinus)
         self._speed_limit.setDecimals(2)
         self._speed_limit.setRange(MIN_RATE / MB_BYTES, MAX_RATE / MB_BYTES)
         self._speed_limit.setSingleStep(0.1)
@@ -157,7 +167,6 @@ class DownloaderWindow(QWidget):
         self._speed_limit.setAccessibleName("Total download speed limit")
         self._speed_limit.setValue(saved_speed if saved_speed > 0 else _DEFAULT_SPEED_LIMIT_MB)
         self._max_parallel = QSpinBox()
-        self._max_parallel.setButtonSymbols(QSpinBox.ButtonSymbols.PlusMinus)
         self._max_parallel.setRange(1, 4)
         self._max_parallel.setKeyboardTracking(False)
         try:
@@ -188,6 +197,7 @@ class DownloaderWindow(QWidget):
         self._filename.returnPressed.connect(self._save_video)
         self._download.clicked.connect(self._save_video)
         self._browse.clicked.connect(self._choose_folder)
+        self._appearance.currentIndexChanged.connect(self._save_appearance)
         self._speed_limit_enabled.toggled.connect(self._set_speed_limit)
         self._speed_limit.valueChanged.connect(self._set_speed_limit)
         self._cancel.clicked.connect(lambda: self._stop_job("Cancelled."))
@@ -199,20 +209,29 @@ class DownloaderWindow(QWidget):
         self._max_parallel.valueChanged.connect(self._set_parallel_limit)
         tab_order = (
             self._url, self._inspect, self._cancel, self._media, self._filename, self._folder, self._browse,
-            self._download, self._settings_button, self._speed_limit_enabled, self._speed_limit, self._max_parallel,
-            self._table, self._open_folder, self._cancel_download, self._clear_finished,
+            self._download, self._settings_button, self._appearance, self._speed_limit_enabled, self._speed_limit,
+            self._max_parallel, self._table, self._open_folder, self._cancel_download, self._clear_finished,
         )
         for first, second in zip(tab_order, tab_order[1:]):
             QWidget.setTabOrder(first, second)
         self._set_busy(False)
         self._queue_changed()
-        hints = QGuiApplication.styleHints()
-        hints.colorSchemeChanged.connect(self._apply_color_scheme)
-        self._apply_color_scheme(hints.colorScheme())
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self._apply_color_scheme)
+        self._update_appearance()
         self._url.setFocus()
 
-    def _apply_color_scheme(self, scheme: Qt.ColorScheme) -> None:
-        style_window(self, scheme)
+    def _save_appearance(self) -> None:
+        self._settings.setValue("appearance", self._appearance.currentData())
+        self._update_appearance()
+
+    def _update_appearance(self) -> None:
+        hints = QGuiApplication.styleHints()
+        hints.setColorScheme(_APPEARANCE_SCHEMES[self._appearance.currentData()])
+        self._apply_color_scheme(hints.colorScheme())
+
+    def _apply_color_scheme(self, system_scheme: Qt.ColorScheme) -> None:
+        preferred = _APPEARANCE_SCHEMES[self._appearance.currentData()]
+        style_window(self, system_scheme if preferred == Qt.ColorScheme.Unknown else preferred)
 
     @staticmethod
     def _feedback_label() -> QLabel:
@@ -290,14 +309,22 @@ class DownloaderWindow(QWidget):
         heading.setObjectName("sectionHeading")
         header.addWidget(heading, 1)
         header.addWidget(self._download_counts)
-        self._settings_button = QPushButton("Download settings")
+        self._settings_button = QPushButton("Settings")
         self._settings_button.setCheckable(True)
         header.addWidget(self._settings_button)
         layout.addLayout(header)
 
         settings = QWidget()
-        controls = QHBoxLayout(settings)
-        controls.setContentsMargins(0, 0, 0, 0)
+        settings_layout = QVBoxLayout(settings)
+        settings_layout.setContentsMargins(0, 0, 0, 0)
+        settings_layout.setSpacing(8)
+        appearance_row = QHBoxLayout()
+        appearance_row.addWidget(self._field_label("&Appearance", self._appearance))
+        appearance_row.addWidget(self._appearance)
+        appearance_row.addStretch()
+        settings_layout.addLayout(appearance_row)
+
+        controls = QHBoxLayout()
         controls.setSpacing(10)
         controls.addWidget(self._speed_limit_enabled)
         controls.addWidget(self._speed_limit)
@@ -305,6 +332,7 @@ class DownloaderWindow(QWidget):
         controls.addWidget(self._field_label("&Max parallel downloads", self._max_parallel))
         controls.addWidget(self._max_parallel)
         controls.addStretch()
+        settings_layout.addLayout(controls)
         layout.addWidget(settings)
         settings.hide()
         self._settings_button.toggled.connect(settings.setVisible)
@@ -390,6 +418,7 @@ class DownloaderWindow(QWidget):
         self._source_options.setVisible(has_source)
         self._download.setVisible(has_source)
         self._settings_button.setEnabled(not self._closing)
+        self._appearance.setEnabled(not self._closing)
         self._browse.setEnabled(not self._closing)
         self._speed_limit_enabled.setEnabled(not self._closing)
         self._update_speed_limit_editor()

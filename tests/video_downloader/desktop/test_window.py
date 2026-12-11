@@ -20,9 +20,11 @@ class WindowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from PySide6.QtWidgets import QApplication
+        from skyte_tools.video_downloader.desktop.appearance import DownloaderStyle
 
         with patch.dict(os.environ, {"QT_QPA_PLATFORM": os.environ.get("QT_QPA_PLATFORM", "offscreen")}):
             cls.app = QApplication([])
+        cls.app.setStyle(DownloaderStyle())
 
     def setUp(self):
         from PySide6.QtCore import QSettings
@@ -301,6 +303,68 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
                 reopened._speed_limit_enabled.click()
                 self.assertTrue(reopened._speed_limit.isEnabled())
                 apply_limit.assert_called_once_with(2_400_000)
+
+    def test_settings_steppers_use_clickable_up_and_down_arrows(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QAbstractSpinBox, QStyle, QStyleOptionSpinBox
+
+        self.window._settings_button.click()
+        self.window._speed_limit_enabled.setChecked(True)
+        for stepper in (self.window._speed_limit, self.window._max_parallel):
+            self.assertEqual(stepper.buttonSymbols(), QAbstractSpinBox.ButtonSymbols.UpDownArrows)
+            initial = stepper.value()
+            for part, expected in (
+                (QStyle.SubControl.SC_SpinBoxUp, initial + stepper.singleStep()),
+                (QStyle.SubControl.SC_SpinBoxDown, initial),
+            ):
+                option = QStyleOptionSpinBox()
+                stepper.initStyleOption(option)
+                arrow = stepper.style().subControlRect(QStyle.ComplexControl.CC_SpinBox, option, part, stepper)
+                QTest.mouseClick(stepper, Qt.MouseButton.LeftButton, pos=arrow.center())
+                self.assertAlmostEqual(stepper.value(), expected)
+
+    def test_appearance_changes_immediately_and_is_remembered(self):
+        from PySide6.QtCore import QSettings, Qt
+        from skyte_tools.video_downloader.desktop.window import DownloaderWindow
+
+        hints = self.app.styleHints()
+        self.addCleanup(hints.setColorScheme, Qt.ColorScheme.Unknown)
+        appearance = self.window._appearance
+        self.assertEqual(appearance.currentData(), "system")
+        self.assertFalse(appearance.isVisible())
+        self.window._settings_button.click()
+        self.assertTrue(appearance.isVisible())
+        url = "https://example.com/video"
+        self.window._url.setText(url)
+
+        appearance.setCurrentIndex(appearance.findData("dark"))
+        dark = self.window.grab().toImage().pixelColor(5, 5)
+        self.assertEqual(self.settings.value("appearance"), "dark")
+        appearance.setCurrentIndex(appearance.findData("light"))
+        light = self.window.grab().toImage().pixelColor(5, 5)
+        self.assertLess(dark.lightness(), light.lightness())
+        self.assertEqual(self.window._url.text(), url)
+
+        self.settings.sync()
+        reopened = DownloaderWindow(QSettings(self.settings_path, QSettings.Format.IniFormat))
+        self.addCleanup(reopened.close)
+        reopened.show()
+        self.assertEqual(reopened._appearance.currentData(), "light")
+        self.assertEqual(reopened.grab().toImage().pixelColor(5, 5), light)
+
+        reopened._appearance.setCurrentIndex(reopened._appearance.findData("system"))
+        expected = dark if hints.colorScheme() == Qt.ColorScheme.Dark else light
+        self.assertEqual(reopened.grab().toImage().pixelColor(5, 5), expected)
+        self.assertEqual(reopened._settings.value("appearance"), "system")
+
+    def test_unrecognized_appearance_setting_falls_back_to_system(self):
+        from skyte_tools.video_downloader.desktop.window import DownloaderWindow
+
+        self.settings.setValue("appearance", "invalid")
+        reopened = DownloaderWindow(self.settings)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened._appearance.currentData(), "system")
 
     def test_existing_speed_limit_remains_enabled(self):
         from skyte_tools.video_downloader.desktop.window import DownloaderWindow

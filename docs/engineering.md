@@ -7,6 +7,14 @@
 - Follow the repository's style and Python idioms. Prefer suitable existing code, standard-library facilities, and installed dependencies. Keep changes cohesive and proportional. Comment on intent or constraints the code cannot express.
 - Preserve existing behavior and unrelated work. Account for partial failure, shared state, and retries when they affect correctness. Surface failures through the existing interface.
 
+## Desktop UI and UX
+
+- Organize each view around the user's main task. Group related controls, put them in the order people use them, and keep frequent actions easy to find. Put preferences and advanced controls in the existing settings area. [Microsoft desktop UX guidance](https://learn.microsoft.com/en-us/windows/win32/uxguide/how-to-design-desktop-ux)
+- Build a clear visual hierarchy with consistent alignment, spacing, typography, and short labels. Each title, field, and button should help the user understand the current state or take an action. Remove duplicate labels and decorative copy. [Microsoft layout guidance](https://learn.microsoft.com/en-us/windows/win32/uxguide/vis-layout)
+- Reuse shared widget styles and theme colors. Keep controls quiet at rest and make hover, keyboard focus, pressed, selected, and disabled states distinguishable. Use readable contrast in both themes and pair meaningful color changes with text or another visible cue.
+- Keep keyboard navigation in a predictable order. Provide visible labels, show errors beside the affected controls, and keep feedback for ongoing work visible while the user continues using the app.
+- Review the whole workflow after a UI change. Check both themes, a narrow window, and realistic long labels. Exercise keyboard navigation and the relevant empty, progress, success, and error states.
+
 ## Verification
 
 - Add regression tests for fixes and behavioral coverage for non-trivial changes. Use deterministic fixtures for routine tests. Give network policy, filesystem integrity, and cleanup focused coverage.
