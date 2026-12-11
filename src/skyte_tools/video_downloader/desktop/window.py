@@ -8,13 +8,15 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import QSettings, QStandardPaths, QTimer, Qt, QUrl, QVariantAnimation
-from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QHideEvent, QPaintEvent, QPainter, QShowEvent
+from PySide6.QtGui import (
+    QCloseEvent, QDesktopServices, QGuiApplication, QHideEvent, QPaintEvent, QPainter, QShowEvent,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
-    QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -22,6 +24,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -30,8 +33,10 @@ from PySide6.QtWidgets import (
 
 from skyte_tools.crawler.public_http import MAX_URL_LENGTH
 
-from .desktop_job import DesktopJob, JobResult
+from ..filename import filename_error
 from ..job_policy import INSPECT_SECONDS, MAX_RATE, MB_BYTES, MIN_RATE
+from .appearance import ProgressDelegate, style_window, update_style
+from .desktop_job import DesktopJob, JobResult
 from .queue import DownloadQueue, DownloadRequest
 
 
@@ -45,9 +50,6 @@ class _SearchActivityBar(QProgressBar):
         self.setTextVisible(False)
         self.setAccessibleName("Video search in progress")
         self.setFixedHeight(4)
-        size_policy = self.sizePolicy()
-        size_policy.setRetainSizeWhenHidden(True)
-        self.setSizePolicy(size_policy)
 
         self._animation = QVariantAnimation(self)
         self._animation.setDuration(2_000)
@@ -67,8 +69,9 @@ class _SearchActivityBar(QProgressBar):
         segment_width = max(1, self.width() // 5)
         offset = round(self._animation.currentValue() * (self.width() - segment_width))
         with QPainter(self) as painter:
-            painter.fillRect(self.rect(), self.palette().midlight())
-            painter.fillRect(offset, 0, segment_width, self.height(), QColor("#2583da"))
+            palette = self.window().palette()
+            painter.fillRect(self.rect(), palette.midlight())
+            painter.fillRect(offset, 0, segment_width, self.height(), palette.link())
 
 
 @dataclass
@@ -82,7 +85,8 @@ class DownloaderWindow(QWidget):
     def __init__(self, settings: QSettings | None = None) -> None:
         super().__init__()
         self.setWindowTitle("Skyte Video Downloader")
-        self.resize(740, 520)
+        self.setObjectName("downloaderWindow")
+        self.resize(940, 700)
         self._job: DesktopJob | None = None
         self._closing = False
         self._rows: dict[int, DownloadRow] = {}
@@ -91,21 +95,24 @@ class DownloaderWindow(QWidget):
 
         self._url = QLineEdit()
         self._url.setMaxLength(MAX_URL_LENGTH + 1)
-        url_label = QLabel("&Page or video URL")
-        url_label.setBuddy(self._url)
+        self._url.setPlaceholderText("https://")
+        self._url.setClearButtonEnabled(True)
         self._inspect = QPushButton("Find videos")
         self._media = QComboBox()
         self._media.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        media_label = QLabel("&Video source")
-        media_label.setBuddy(self._media)
+        self._media.setMinimumContentsLength(12)
         self._source_details = QLabel()
         self._source_details.setTextFormat(Qt.TextFormat.PlainText)
         self._source_details.setWordWrap(True)
         self._source_details.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self._source_details.hide()
+        self._source_details.setProperty("muted", True)
+        self._filename = QLineEdit()
+        self._extension = QLabel()
+        self._extension.setTextFormat(Qt.TextFormat.PlainText)
+        self._extension.setProperty("muted", True)
         self._download = QPushButton("Add to downloads")
         self._cancel = QPushButton("Cancel search")
-        self._cancel_download = QPushButton("Cancel selected download")
+        self._cancel_download = QPushButton("Cancel download")
         self._open_folder = QPushButton("Open folder")
         self._clear_finished = QPushButton("Clear finished")
         self._table = QTableWidget(0, 5)
@@ -113,36 +120,44 @@ class DownloaderWindow(QWidget):
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._table.horizontalHeader().setSectionResizeMode(0, self._table.horizontalHeader().ResizeMode.Stretch)
-        self._status = QLabel()
-        self._status.setTextFormat(Qt.TextFormat.PlainText)
-        self._status.setWordWrap(True)
+        self._table.setAccessibleName("Downloads")
+        self._table.setAlternatingRowColors(True)
+        self._table.setShowGrid(False)
+        self._table.setWordWrap(False)
+        self._table.setMinimumHeight(124)
+        self._table.verticalHeader().hide()
+        self._table.verticalHeader().setDefaultSectionSize(38)
+        header = self._table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(header.ResizeMode.Interactive)
+        for column, width in enumerate((330, 158, 196, 94, 66)):
+            self._table.setColumnWidth(column, width)
+        self._table.setItemDelegateForColumn(2, ProgressDelegate(self._table))
+        self._status = self._feedback_label()
+        self._queue_status = self._feedback_label()
         self._search_activity = _SearchActivityBar()
 
         self._folder = QLineEdit(str(self._default_folder()))
         self._folder.setReadOnly(True)
-        folder_label = QLabel("&Download folder")
-        folder_label.setBuddy(self._folder)
-        self._browse = QPushButton("Browse…")
-        folder_row = QHBoxLayout()
-        folder_row.addWidget(self._folder)
-        folder_row.addWidget(self._browse)
+        self._folder.textChanged.connect(self._set_folder_presentation)
+        self._set_folder_presentation(self._folder.text())
+        self._browse = QPushButton("Change…")
+        self._browse.setAccessibleName("Change download folder")
         saved_speed = self._settings.value("speed_limit_mb", 0.0, type=float)
         self._speed_limit_enabled = QCheckBox("Limit total download &speed")
         self._speed_limit_enabled.setChecked(
             self._settings.value("speed_limit_enabled", saved_speed > 0, type=bool),
         )
         self._speed_limit = QDoubleSpinBox()
+        self._speed_limit.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.PlusMinus)
         self._speed_limit.setDecimals(2)
         self._speed_limit.setRange(MIN_RATE / MB_BYTES, MAX_RATE / MB_BYTES)
         self._speed_limit.setSingleStep(0.1)
         self._speed_limit.setSuffix(" MB/s")
         self._speed_limit.setAccessibleName("Total download speed limit")
         self._speed_limit.setValue(saved_speed if saved_speed > 0 else _DEFAULT_SPEED_LIMIT_MB)
-        preferences = QFormLayout()
-        preferences.addRow(folder_label, folder_row)
-        preferences.addRow(self._speed_limit_enabled, self._speed_limit)
         self._max_parallel = QSpinBox()
+        self._max_parallel.setButtonSymbols(QSpinBox.ButtonSymbols.PlusMinus)
         self._max_parallel.setRange(1, 4)
         self._max_parallel.setKeyboardTracking(False)
         try:
@@ -157,40 +172,20 @@ class DownloaderWindow(QWidget):
         self._queue.cancelling.connect(lambda row_id: self._set_row(row_id, "Cancelling…"))
         self._queue.progress.connect(self._show_download_progress)
         self._queue.completed.connect(self._finish_download)
-        parallel_label = QLabel("&Max parallel downloads")
-        parallel_label.setBuddy(self._max_parallel)
         self._download_counts = QLabel()
         self._download_counts.setTextFormat(Qt.TextFormat.PlainText)
-        download_controls = QHBoxLayout()
-        download_controls.addWidget(parallel_label)
-        download_controls.addWidget(self._max_parallel)
-        download_controls.addWidget(self._download_counts)
-        download_controls.addStretch()
-
+        self._download_counts.setProperty("muted", True)
         layout = QVBoxLayout(self)
-        url_row = QHBoxLayout()
-        url_row.addWidget(self._url, 1)
-        url_row.addWidget(self._inspect)
-        layout.addWidget(url_label)
-        layout.addLayout(url_row)
-        for widget in (media_label, self._media, self._source_details):
-            layout.addWidget(widget)
-        layout.addLayout(preferences)
-        for widget in (self._download, self._cancel, self._status):
-            layout.addWidget(widget)
-        layout.addLayout(download_controls)
-        layout.addWidget(self._table, 1)
-        row_actions = QHBoxLayout()
-        for button in (self._cancel_download, self._open_folder, self._clear_finished):
-            row_actions.addWidget(button)
-        row_actions.addStretch()
-        layout.addLayout(row_actions)
-        layout.addWidget(self._search_activity)
+        layout.setContentsMargins(24, 18, 24, 20)
+        layout.setSpacing(14)
+        layout.addWidget(self._build_source_card())
+        layout.addWidget(self._build_downloads_card(), 1)
 
         self._url.textChanged.connect(self._url_changed)
         self._url.returnPressed.connect(self._find_videos)
         self._inspect.clicked.connect(self._find_videos)
         self._media.currentIndexChanged.connect(self._show_source_details)
+        self._filename.returnPressed.connect(self._save_video)
         self._download.clicked.connect(self._save_video)
         self._browse.clicked.connect(self._choose_folder)
         self._speed_limit_enabled.toggled.connect(self._set_speed_limit)
@@ -200,9 +195,145 @@ class DownloaderWindow(QWidget):
         self._open_folder.clicked.connect(self._open_selected_folder)
         self._clear_finished.clicked.connect(self._clear_finished_rows)
         self._table.itemSelectionChanged.connect(self._update_download_actions)
+        self._table.itemSelectionChanged.connect(lambda: self._queue_status.hide())
         self._max_parallel.valueChanged.connect(self._set_parallel_limit)
+        tab_order = (
+            self._url, self._inspect, self._cancel, self._media, self._filename, self._folder, self._browse,
+            self._download, self._settings_button, self._speed_limit_enabled, self._speed_limit, self._max_parallel,
+            self._table, self._open_folder, self._cancel_download, self._clear_finished,
+        )
+        for first, second in zip(tab_order, tab_order[1:]):
+            QWidget.setTabOrder(first, second)
         self._set_busy(False)
         self._queue_changed()
+        hints = QGuiApplication.styleHints()
+        hints.colorSchemeChanged.connect(self._apply_color_scheme)
+        self._apply_color_scheme(hints.colorScheme())
+        self._url.setFocus()
+
+    def _apply_color_scheme(self, scheme: Qt.ColorScheme) -> None:
+        style_window(self, scheme)
+
+    @staticmethod
+    def _feedback_label() -> QLabel:
+        label = QLabel()
+        label.setObjectName("feedback")
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setWordWrap(True)
+        label.hide()
+        return label
+
+    @staticmethod
+    def _set_feedback(label: QLabel, message: str, *, error: bool = False) -> None:
+        label.setText(message)
+        update_style(label, "error", error)
+        label.setVisible(bool(message))
+
+    @staticmethod
+    def _field_label(text: str, buddy: QWidget) -> QLabel:
+        label = QLabel(text)
+        label.setProperty("fieldLabel", True)
+        label.setBuddy(buddy)
+        return label
+
+    @staticmethod
+    def _card() -> tuple[QFrame, QVBoxLayout]:
+        frame = QFrame()
+        frame.setObjectName("card")
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(18, 15, 18, 15)
+        layout.setSpacing(9)
+        return frame, layout
+
+    def _build_source_card(self) -> QFrame:
+        card, layout = self._card()
+        layout.addWidget(self._field_label("&Page or video URL", self._url))
+        url_row = QHBoxLayout()
+        url_row.addWidget(self._url, 1)
+        url_row.addWidget(self._inspect)
+        url_row.addWidget(self._cancel)
+        layout.addLayout(url_row)
+        layout.addWidget(self._search_activity)
+
+        self._source_options = QWidget()
+        options = QHBoxLayout(self._source_options)
+        options.setContentsMargins(0, 0, 0, 0)
+        options.setSpacing(16)
+        source = QVBoxLayout()
+        source.addWidget(self._field_label("&Video source", self._media))
+        source.addWidget(self._media)
+        source.addWidget(self._source_details)
+        options.addLayout(source, 1)
+        name = QVBoxLayout()
+        name.addWidget(self._field_label("File &name", self._filename))
+        filename_row = QHBoxLayout()
+        filename_row.addWidget(self._filename, 1)
+        filename_row.addWidget(self._extension)
+        name.addLayout(filename_row)
+        name.addStretch()
+        options.addLayout(name, 1)
+        layout.addWidget(self._source_options)
+
+        folder_row = QHBoxLayout()
+        folder_row.addWidget(self._field_label("&Download folder", self._folder))
+        folder_row.addWidget(self._folder, 1)
+        folder_row.addWidget(self._browse)
+        folder_row.addWidget(self._download)
+        layout.addLayout(folder_row)
+        layout.addWidget(self._status)
+        return card
+
+    def _build_downloads_card(self) -> QFrame:
+        card, layout = self._card()
+        header = QHBoxLayout()
+        heading = QLabel("Downloads")
+        heading.setObjectName("sectionHeading")
+        header.addWidget(heading, 1)
+        header.addWidget(self._download_counts)
+        self._settings_button = QPushButton("Download settings")
+        self._settings_button.setCheckable(True)
+        header.addWidget(self._settings_button)
+        layout.addLayout(header)
+
+        settings = QWidget()
+        controls = QHBoxLayout(settings)
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.setSpacing(10)
+        controls.addWidget(self._speed_limit_enabled)
+        controls.addWidget(self._speed_limit)
+        controls.addSpacing(15)
+        controls.addWidget(self._field_label("&Max parallel downloads", self._max_parallel))
+        controls.addWidget(self._max_parallel)
+        controls.addStretch()
+        layout.addWidget(settings)
+        settings.hide()
+        self._settings_button.toggled.connect(settings.setVisible)
+
+        empty = QWidget()
+        empty_layout = QVBoxLayout(empty)
+        title = QLabel("No downloads yet")
+        title.setObjectName("emptyDownloads")
+        description = QLabel("Find a video above to add your first download.")
+        description.setProperty("muted", True)
+        empty_layout.addStretch()
+        for label in (title, description):
+            empty_layout.addWidget(label, alignment=Qt.AlignmentFlag.AlignHCenter)
+        empty_layout.addStretch()
+        self._download_list = QStackedWidget()
+        self._download_list.addWidget(empty)
+        self._download_list.addWidget(self._table)
+        layout.addWidget(self._download_list, 1)
+
+        self._row_actions = QWidget()
+        actions = QHBoxLayout(self._row_actions)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.addWidget(self._open_folder)
+        actions.addWidget(self._cancel_download)
+        actions.addStretch()
+        actions.addWidget(self._clear_finished)
+        layout.addWidget(self._row_actions)
+        layout.addWidget(self._queue_status)
+        return card
 
     def _default_folder(self) -> Path:
         saved = self._settings.value("download_folder", "", type=str)
@@ -217,43 +348,54 @@ class DownloaderWindow(QWidget):
             self._folder.setText(path)
             self._settings.setValue("download_folder", path)
 
+    def _set_folder_presentation(self, path: str) -> None:
+        self._folder.setToolTip(f"<qt>{escape(path)}</qt>")
+        self._folder.setCursorPosition(len(path))
+
     def _url_changed(self) -> None:
         self._media.clear()
-        self._status.clear()
+        self._set_feedback(self._status, "")
         self._set_busy(self._job is not None)
 
     def _show_source_details(self, index: int) -> None:
         candidate = self._media.itemData(index) if index >= 0 else None
         details = self._format_source_details(candidate) if candidate is not None else ""
         self._source_details.setText(details)
-        self._source_details.setVisible(bool(details))
         self._media.setAccessibleDescription(details)
         tooltip = self._media.itemData(index, Qt.ItemDataRole.ToolTipRole) if index >= 0 else None
         self._media.setToolTip(tooltip or "")
+        extension = candidate["extension"] if candidate is not None else ""
+        self._extension.setText(extension)
+        self._filename.setAccessibleDescription(f"File extension {extension}" if extension else "")
+        if candidate is None:
+            self._filename.setText("")
+        elif not self._filename.isModified():
+            self._filename.setText(candidate["filename"].removesuffix(extension))
 
     @staticmethod
     def _format_source_details(candidate: dict) -> str:
         host = urlsplit(candidate["url"]).hostname
         format_label = "HLS → MP4" if candidate["hls"] else candidate["extension"].lstrip(".").upper()
-        size = candidate["size"]
-        size_text = "Size unknown" if size is None else _format_size(size)
-        if size is not None and candidate["estimated_size"]:
-            size_text = f"~{size_text}"
+        size_text = "Size unknown" if candidate["size"] is None else ""
         return " · ".join(part for part in (format_label, size_text, host) if part)
 
     def _set_busy(self, busy: bool) -> None:
         composing = not busy and not self._closing
         searching = self._job is not None and self._job.command["action"] == "inspect"
+        has_source = composing and self._media.count() > 0
         self._search_activity.setVisible(searching and not self._closing)
         self._url.setEnabled(composing)
+        self._inspect.setVisible(not searching)
         self._inspect.setEnabled(composing and bool(self._url.text().strip()))
-        self._media.setEnabled(composing and self._media.count() > 0)
-        self._download.setEnabled(self._media.isEnabled())
+        self._source_options.setVisible(has_source)
+        self._download.setVisible(has_source)
+        self._settings_button.setEnabled(not self._closing)
         self._browse.setEnabled(not self._closing)
         self._speed_limit_enabled.setEnabled(not self._closing)
         self._update_speed_limit_editor()
         self._max_parallel.setEnabled(not self._closing)
-        self._cancel.setEnabled(busy and not self._closing)
+        self._cancel.setVisible(searching)
+        self._cancel.setEnabled(searching and not self._closing)
         self._update_download_actions()
 
     def _find_videos(self) -> None:
@@ -267,29 +409,36 @@ class DownloaderWindow(QWidget):
         candidate = self._media.currentData()
         if self._closing or self._job is not None or candidate is None:
             return
-        suggested_path = Path(self._folder.text()) / candidate["filename"]
-        filename, _ = QFileDialog.getSaveFileName(
-            self, "Save video", str(suggested_path), "Video (*.mp4 *.webm)",
-            options=QFileDialog.Option.DontConfirmOverwrite,
-        )
-        if not filename or self._closing:
-            return
-        selected = Path(filename).absolute()
-        if selected.suffix.lower() not in {".mp4", ".webm"}:
-            self._status.setText("Choose a filename ending in .mp4 or .webm.")
+        extension = candidate["extension"]
+        stem = self._filename.text()
+        if self._filename.isModified() and stem.lower().endswith(extension):
+            stem = stem[:-len(extension)]
+        if error := filename_error(stem, extension):
+            self._set_feedback(self._status, error, error=True)
+            self._filename.setFocus()
             return
         try:
-            destination = selected.parent.resolve(strict=True) / selected.name
+            selected = (Path(self._folder.text()) / (stem + extension)).absolute()
+            parent = selected.parent.resolve(strict=True)
+            if not parent.is_dir():
+                raise NotADirectoryError
+            destination = parent / selected.name
             if destination.exists() or destination.is_symlink():
-                self._status.setText("A file already exists at that destination.")
+                self._set_feedback(self._status, "A file already exists there. Choose another name.", error=True)
+                self._filename.setFocus()
                 return
         except (OSError, RuntimeError):
-            self._status.setText("Could not access the selected destination.")
+            self._set_feedback(self._status, "Could not access the download folder. Choose another folder.", error=True)
             return
         request = DownloadRequest(self._next_row_id, candidate["recipe"], selected, destination)
         if not self._queue.enqueue(request):
-            self._status.setText("A download already uses that destination.")
+            self._set_feedback(self._status, "A download already uses that file name. Choose another name.", error=True)
+            self._filename.setFocus()
             return
+        if self._filename.text() != stem:
+            self._filename.setText(stem)
+            self._filename.setModified(True)
+        self._set_feedback(self._status, "")
         self._next_row_id += 1
         self._add_download_row(request)
 
@@ -298,7 +447,7 @@ class DownloaderWindow(QWidget):
         self._job = job
         job.completed.connect(self._job_finished)
         self._set_busy(True)
-        self._status.setText(message)
+        self._set_feedback(self._status, message)
         job.start()
 
     def _stop_job(self, message: str) -> None:
@@ -335,13 +484,22 @@ class DownloaderWindow(QWidget):
             self._table.setItem(row, column, QTableWidgetItem(value))
         item = self._table.item(row, 0)
         item.setData(Qt.ItemDataRole.UserRole, request.row_id)
+        item.setToolTip(f"<qt>{escape(request.destination.name)}</qt>")
         self._rows[request.row_id] = DownloadRow(item)
+        self._download_list.setCurrentWidget(self._table)
+        self._table.selectRow(row)
+        self._table.scrollToItem(item)
         self._update_download_actions()
 
-    def _set_row(self, row_id: int, status: str, progress: str = "", speed: str = "", eta: str = "") -> None:
+    def _set_row(
+        self, row_id: int, status: str, progress: str = "", speed: str = "", eta: str = "",
+        *, fraction: float | None = None,
+    ) -> None:
         row = self._table.row(self._rows[row_id].item)
         for column, value in enumerate((status, progress, speed, eta), start=1):
             self._table.item(row, column).setText(value)
+        self._table.item(row, 1).setToolTip(f"<qt>{escape(status)}</qt>")
+        self._table.item(row, 2).setData(Qt.ItemDataRole.UserRole, fraction)
 
     def _selected_row_id(self) -> int | None:
         selection = self._table.selectionModel().selectedRows()
@@ -350,6 +508,8 @@ class DownloaderWindow(QWidget):
     def _update_download_actions(self) -> None:
         row_id = self._selected_row_id()
         row = self._rows.get(row_id)
+        self._row_actions.setVisible(bool(self._rows))
+        self._download_counts.setVisible(bool(self._rows))
         self._cancel_download.setEnabled(not self._closing and self._queue.can_cancel(row_id))
         self._open_folder.setEnabled(not self._closing and row is not None and row.saved_parent is not None)
         self._clear_finished.setEnabled(not self._closing and any(row.finished for row in self._rows.values()))
@@ -363,7 +523,7 @@ class DownloaderWindow(QWidget):
                 return
         except OSError:
             pass
-        self._status.setText("Could not open the saved download folder.")
+        self._set_feedback(self._queue_status, "Could not open the saved download folder.", error=True)
 
     def _clear_finished_rows(self) -> None:
         if self._closing:
@@ -374,6 +534,9 @@ class DownloaderWindow(QWidget):
         for index, row_id in sorted(finished, reverse=True):
             del self._rows[row_id]
             self._table.removeRow(index)
+        if not self._rows:
+            self._download_list.setCurrentIndex(0)
+            self._queue_status.hide()
         self._update_download_actions()
 
     def _cancel_selected(self) -> None:
@@ -392,7 +555,9 @@ class DownloaderWindow(QWidget):
                 amount += f" / {_format_size(progress['total_bytes'])}"
             fraction = progress["fraction"]
             if fraction is not None:
-                amount = f"{min(99, int(fraction * 100))}% · {amount}"
+                percent = max(0, min(99, int(fraction * 100)))
+                amount = f"{percent}% · {amount}"
+                fraction = percent / 100
             speed = f"{progress['rate'] / MB_BYTES:.2f} MB/s" if progress["rate"] > 0 else ""
             eta = ""
             if progress["eta_seconds"] is not None:
@@ -401,14 +566,15 @@ class DownloaderWindow(QWidget):
                 eta = f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
         except (KeyError, TypeError, ValueError, OverflowError):
             return
-        self._set_row(row_id, "Downloading…", amount, speed, eta)
+        self._set_row(row_id, "Downloading…", amount, speed, eta, fraction=fraction)
 
     def _finish_download(self, request: DownloadRequest, result: JobResult) -> None:
         row = self._rows[request.row_id]
         row.finished = True
         if result.published:
             row.saved_parent = request.destination.parent
-        self._set_row(request.row_id, result.message, "100%" if result.published else "")
+        fraction = 1.0 if result.published else None
+        self._set_row(request.row_id, result.message, "100%" if result.published else "", fraction=fraction)
         self._update_download_actions()
         self._close_if_idle()
 
@@ -423,7 +589,7 @@ class DownloaderWindow(QWidget):
                 status = "The desktop worker returned an invalid result."
             message = f"{status} {message}".strip()
         self._set_busy(False)
-        self._status.setText(message)
+        self._set_feedback(self._status, message)
         self._close_if_idle()
 
     def _show_inspection(self, result: dict, job: DesktopJob) -> str:
@@ -434,7 +600,14 @@ class DownloaderWindow(QWidget):
         ]
         counts = Counter(names)
         for index, (candidate, name) in enumerate(zip(candidates, names), start=1):
+            extension = candidate["extension"]
+            filename = candidate["filename"]
+            if extension not in (".mp4", ".webm") or not isinstance(filename, str) or not filename.endswith(extension):
+                raise ValueError("Invalid output name in inspection result")
             title = f"{name} (source {index})" if counts[name] > 1 else name
+            if (size := candidate["size"]) is not None:
+                estimate = "~" if candidate["estimated_size"] else ""
+                title = f"({estimate}{_format_size(size)}) {title}"
             details = self._format_source_details(candidate)
             tooltip = f"<qt>{escape(title)}<br>{escape(details)}</qt>"
             self._media.addItem(title, candidate)
@@ -443,7 +616,7 @@ class DownloaderWindow(QWidget):
         if result.get("fallback_error"):
             return result["fallback_error"]
         if self._media.count():
-            return "Choose a video source to save."
+            return ""
         if result["discovered"]:
             return "The page only exposed unsupported video sources."
         if job._can_contain_browser() and job.process_tree is None:
@@ -469,8 +642,8 @@ class DownloaderWindow(QWidget):
 
 
 def _format_size(byte_count: int) -> str:
-    if byte_count >= MB_BYTES:
-        return f"{byte_count / MB_BYTES:,.1f} MB"
-    if byte_count >= 1000:
-        return f"{byte_count / 1000:,.1f} KB"
-    return f"{byte_count:,} B"
+    if byte_count < 1000:
+        return f"{byte_count:,} B"
+    scale, unit = (MB_BYTES, "MB") if byte_count >= MB_BYTES else (1000, "KB")
+    amount = f"{byte_count / scale:,.1f}".removesuffix(".0")
+    return f"{amount} {unit}"

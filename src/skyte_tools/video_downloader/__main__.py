@@ -24,6 +24,7 @@ def main() -> int:
     from .desktop.window import DownloaderWindow
 
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")
     app.setApplicationVersion(__version__)
     window = DownloaderWindow()
     app.setApplicationDisplayName(window.windowTitle())

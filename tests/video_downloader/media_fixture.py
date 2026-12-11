@@ -9,10 +9,15 @@ def make_video(format_name, options=None):
 
     data = io.BytesIO()
     with av.open(data, mode="w", format=format_name, options=options) as output:
-        stream = output.add_stream("h264", rate=25, options={"preset": "ultrafast", "tune": "zerolatency"})
+        if format_name == "webm":
+            stream = output.add_stream("libvpx", rate=25)
+            audio_codec = "libopus"
+        else:
+            stream = output.add_stream("h264", rate=25, options={"preset": "ultrafast", "tune": "zerolatency"})
+            audio_codec = "aac"
         stream.width = stream.height = 32
         stream.pix_fmt = "yuv420p"
-        audio = output.add_stream("aac", rate=48000)
+        audio = output.add_stream(audio_codec, rate=48000)
         audio.layout = "mono"
         for _ in range(3):
             frame = av.VideoFrame(32, 32, "yuv420p")

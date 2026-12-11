@@ -4,19 +4,17 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import PurePosixPath
 import re
 from time import monotonic
-import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from skyte_tools.crawler import CrawlError, DestinationBlocked, MediaCandidate
 from skyte_tools.crawler.public_http import ByteRange, HttpStatusError, content_length
 
 from .. import DownloadError
+from ..filename import safe_filename_stem
 from ..network.http import media_opener
 from ..media.formats import is_player_media, suggested_extension
 
-_MEDIA_SUFFIXES = {".mp4", ".webm", ".m3u8", ".vid", ".mov", ".m4v"}
 _GENERIC_NAMES = {"video", "index", "master", "playlist", "stream", "media", "download", "file", "play", "ts", "hls"}
-_RESERVED = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])", re.IGNORECASE)
 
 
 def describe_media(
@@ -90,22 +88,3 @@ def _probe_file(url: str, deadline: float, extension: str, open_url) -> tuple[in
             return (int(result[1]) if result else None), response.headers.get_filename() or name
     except CrawlError:
         return None, name
-
-
-def safe_filename_stem(value: str | None) -> str:
-    if not value:
-        return ""
-    normalized = unicodedata.normalize("NFC", value)
-    safe = "".join(
-        " " if char in '<>:"/\\|?*' else char
-        for char in normalized
-        if not unicodedata.category(char).startswith("C")
-    )
-    stem = " ".join(safe.split()).strip(" .")
-    suffix = PurePosixPath(stem).suffix
-    if suffix.lower() in _MEDIA_SUFFIXES:
-        stem = stem[:-len(suffix)].rstrip(" .")
-    stem = stem.encode("utf-8")[:180].decode("utf-8", errors="ignore").rstrip(" .")
-    if _RESERVED.fullmatch(stem.split(".", 1)[0].rstrip()):
-        stem = "_" + stem
-    return stem

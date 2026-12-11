@@ -23,11 +23,11 @@ from yt_dlp.utils import YoutubeDLError
 from skyte_tools.crawler.public_http import DestinationBlocked, HttpStatusError, remaining
 
 from ... import DownloadError
-from ...network.egress import HttpsProxy
+from ...filename import safe_filename_stem
 from ...media.hls import MAX_PLAYLIST_BYTES, MAX_SEGMENTS, validate_media_playlist
-from ..metadata import safe_filename_stem
 from ...media.mux import stage_tracks
 from ...media.transfer import Transfer
+from ...network.egress import HttpsProxy
 
 INSPECT_NETWORK_BYTES = 32 * 1024 * 1024
 _PROTOCOLS = {"https": HttpFD, "m3u8_native": HlsFD, "http_dash_segments": DashSegmentsFD}

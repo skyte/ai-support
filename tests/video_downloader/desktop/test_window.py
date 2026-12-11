@@ -78,6 +78,7 @@ class SmokeApplication(QtWidgets.QApplication):
     def exec(self):
         windows = [window for window in self.topLevelWidgets() if window.isVisible()]
         assert [window.windowTitle() for window in windows] == ["Skyte Video Downloader"]
+        assert all(label.text() != self.applicationDisplayName() for label in windows[0].findChildren(QtWidgets.QLabel))
         assert self.applicationDisplayName() == "Skyte Video Downloader"
         QTimer.singleShot(0, self.quit)
         return super().exec()
@@ -111,16 +112,85 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
             self.assertEqual(self.window._media.count(), 1, self.window._status.text())
 
             destination = fixture / "result.mp4"
+            with patch("skyte_tools.video_downloader.desktop.window.QFileDialog.getExistingDirectory", return_value=directory):
+                self.window._browse.click()
             with patch(
                 "skyte_tools.video_downloader.desktop.window.QFileDialog.getSaveFileName",
-                return_value=(str(destination), ""),
-            ):
+            ) as dialog:
+                self.window._filename.setText(destination.stem)
                 self.window._download.click()
+                dialog.assert_not_called()
             self.assertFalse(self.window._search_activity.isVisible())
             self._wait_until_idle()
             self.assertEqual(self._row_status(), "Video saved.")
             self.assertEqual(destination.read_bytes(), video)
             self.assertEqual(list(fixture.glob(".skyte-tools-*")), [])
+
+    def test_inline_filename_uses_selected_format_and_rejects_unsafe_names(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        video = make_video("webm")
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self.window._folder.setText(directory)
+            self._configure_worker(folder, {
+                "/": ("text/html", b'<title>City walk</title><video src="/video.webm"></video>'),
+                "/video.webm": ("video/webm", video),
+            })
+            self.assertFalse(self.window._filename.isVisible())
+            self.assertFalse(self.window._download.isVisible())
+            self._inspect_page("http://page.example/")
+            self.assertTrue(self.window._filename.isVisible())
+            self.assertEqual(self.window._filename.text(), "City walk")
+            self.assertEqual(self.window._extension.text(), ".webm")
+            for name in ("", "../escape", r"..\escape", "C:stream", "NUL.video", "COM¹", "Clip.", "a" * 251):
+                with self.subTest(name=name):
+                    self.window._filename.setText(name)
+                    self.window._download.click()
+                    self.assertTrue(self.window._status.property("error"))
+                    self.assertEqual(self.window._table.rowCount(), 0)
+                    self.assertEqual(self.window._queue.counts, (0, 0))
+
+            destination = folder / "Edited video.webm"
+            destination.write_bytes(b"existing")
+            self.window._filename.setText(destination.stem)
+            self.window._download.click()
+            self.assertIn("already exists", self.window._status.text())
+            self.assertEqual(destination.read_bytes(), b"existing")
+            self.assertEqual(self.window._table.rowCount(), 0)
+
+            destination = folder / "Walking tour.webm"
+            self.window._filename.selectAll()
+            QTest.keyClicks(self.window._filename, destination.name)
+            QTest.keyClick(self.window._filename, Qt.Key.Key_Return)
+            self._wait_until_idle()
+            self.assertEqual(self.window._filename.text(), destination.stem)
+            self.assertEqual(self._row_status(), "Video saved.")
+            self.assertEqual(destination.read_bytes(), video)
+            self.assertEqual(self.window._table.item(0, 0).text(), destination.name)
+            self.assertEqual(self.window._table.item(0, 2).data(Qt.ItemDataRole.UserRole), 1.0)
+            self.window._clear_finished.click()
+            self.assertEqual(self.window._download_list.currentIndex(), 0)
+            self.assertTrue(destination.is_file())
+
+    def test_dragging_file_status_divider_resizes_file_column(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+        from skyte_tools.video_downloader.desktop.queue import DownloadRequest
+
+        destination = Path("example.mp4").absolute()
+        self.window._add_download_row(DownloadRequest(0, {}, destination, destination))
+        self.app.processEvents()
+        header = self.window._table.horizontalHeader()
+        original_width = header.sectionSize(0)
+        divider = QPoint(header.sectionViewportPosition(1) - 1, header.height() // 2)
+        new_position = divider - QPoint(40, 0)
+        viewport = header.viewport()
+        QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=divider)
+        QTest.mouseMove(viewport, new_position)
+        QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=new_position)
+        self.assertEqual(header.sectionSize(0), original_width - 40)
 
     def test_search_activity_clears_after_cancellation(self):
         with TemporaryDirectory() as directory:
@@ -170,8 +240,8 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
             self.window._url.setText("http://page.example/")
             QTest.keyClick(self.window._url, Qt.Key.Key_Return)
             self._wait_until_idle()
-            self.assertEqual(self.window._media.itemText(0), "Same title (source 1)")
-            self.assertEqual(self.window._media.itemText(1), "Same title (source 2)")
+            self.assertTrue(self.window._media.itemText(0).endswith(" Same title (source 1)"))
+            self.assertTrue(self.window._media.itemText(1).endswith(" Same title (source 2)"))
             self.window._media.setCurrentIndex(1)
             details = self.window._source_details.text()
             self.assertIn("MP4", details)
@@ -186,12 +256,32 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
             self.assertFalse(self.window._source_details.isVisible())
             self.assertEqual(self.window._media.accessibleDescription(), "")
 
+    def test_source_menu_prefixes_known_and_estimated_sizes(self):
+        from skyte_tools.video_downloader.desktop.desktop_job import JobResult
+
+        source = {
+            "url": "https://media.example/video.mp4", "extension": ".mp4", "filename": "Video.mp4", "hls": False,
+        }
+        self.window._job_finished(JobResult(inspection={"media": [
+            {**source, "name": "Original", "size": 400_000_000, "estimated_size": False},
+            {**source, "name": "Smaller", "size": 125_500_000, "estimated_size": True},
+            {**source, "name": "Other source", "size": None, "estimated_size": False},
+        ]}))
+        self.assertEqual(self.window._media.itemText(0), "(400 MB) Original")
+        self.assertEqual(self.window._media.itemText(1), "(~125.5 MB) Smaller")
+        self.assertEqual(self.window._media.itemText(2), "Other source")
+        self.window._media.setCurrentIndex(2)
+        self.assertIn("Size unknown", self.window._source_details.text())
+
     def test_persists_download_folder_and_speed_limit(self):
         from PySide6.QtCore import QSettings
         from skyte_tools.video_downloader.desktop.window import DownloaderWindow
 
         self.assertFalse(self.window._speed_limit_enabled.isChecked())
         self.assertFalse(self.window._speed_limit.isEnabled())
+        self.assertFalse(self.window._speed_limit_enabled.isVisible())
+        self.window._settings_button.click()
+        self.assertTrue(self.window._speed_limit_enabled.isVisible())
         with TemporaryDirectory() as directory:
             with patch("skyte_tools.video_downloader.desktop.window.QFileDialog.getExistingDirectory", return_value=directory):
                 self.window._browse.click()
@@ -244,11 +334,7 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
                 "/replacement.mp4": ("video/mp4", body),
             })
             destination = fixture / "result.mp4"
-            with patch(
-                "skyte_tools.video_downloader.desktop.window.QFileDialog.getSaveFileName",
-                return_value=(str(destination), ""),
-            ):
-                self.window._download.click()
+            self._enqueue(destination)
             self._wait_until_idle()
             self.assertIn("could not be matched", self._row_status())
             self.assertFalse(destination.exists())
@@ -268,27 +354,18 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
             self.window._url.setText("http://page.example/")
             self.window._inspect.click()
             self._wait_until_idle()
-            self.assertIn("Weekend clip", self.window._media.itemText(0))
-            self.assertIn(f"{len(video) / 1000:,.1f} KB", self.window._source_details.text())
+            self.assertRegex(self.window._media.itemText(0), r"^\([\d.,]+ KB\) Weekend clip$")
             destination = folder / "Weekend clip.mp4"
             started = monotonic()
-            with patch(
-                "skyte_tools.video_downloader.desktop.window.QFileDialog.getSaveFileName",
-                return_value=(str(destination), ""),
-            ) as dialog:
-                self.window._download.click()
-                self.assertEqual(Path(dialog.call_args.args[2]), destination)
+            self.assertEqual(self.window._filename.text(), destination.stem)
+            self.window._download.click()
             self._wait_for(lambda: bool(self.window._table.item(0, 4).text()), "transfer ETA")
             self._wait_until_idle()
             self.assertGreaterEqual(monotonic() - started, len(video) / 100_000)
             self.assertEqual(destination.read_bytes(), video)
 
             cancelled = folder / "cancelled.mp4"
-            with patch(
-                "skyte_tools.video_downloader.desktop.window.QFileDialog.getSaveFileName",
-                return_value=(str(cancelled), ""),
-            ):
-                self.window._download.click()
+            self._enqueue(cancelled)
             self._wait_for(lambda: bool(self.window._queue._active), "started download")
             partial = Path(next(iter(self.window._queue._active.values())).command["stage"])
             deadline = monotonic() + 5
@@ -322,11 +399,7 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
             self.assertFalse(self.window._media.currentData()["hls"])
 
             destination = fixture / "result.mp4"
-            with patch(
-                "skyte_tools.video_downloader.desktop.window.QFileDialog.getSaveFileName",
-                return_value=(str(destination), ""),
-            ):
-                self.window._download.click()
+            self._enqueue(destination)
             self._wait_until_idle()
             self.assertEqual(self._row_status(), "Video saved.")
             self.assertEqual(destination.read_bytes(), body)
@@ -350,11 +423,7 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
             self.assertIn("HLS → MP4", self.window._source_details.text(), self.window._status.text())
 
             destination = fixture / "result.mp4"
-            with patch(
-                "skyte_tools.video_downloader.desktop.window.QFileDialog.getSaveFileName",
-                return_value=(str(destination), ""),
-            ):
-                self.window._download.click()
+            self._enqueue(destination)
             self._wait_until_idle()
             self.assertEqual(self._row_status(), "Video saved.")
             with av.open(destination) as output:
@@ -364,11 +433,7 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
 
             raced_destination = fixture / "raced.mp4"
             self._on_worker_start = lambda: raced_destination.write_bytes(b"existing")
-            with patch(
-                "skyte_tools.video_downloader.desktop.window.QFileDialog.getSaveFileName",
-                return_value=(str(raced_destination), ""),
-            ):
-                self.window._download.click()
+            self._enqueue(raced_destination)
             self._wait_until_idle()
             self.assertIn("already exists", self._row_status())
             self.assertEqual(raced_destination.read_bytes(), b"existing")
@@ -385,7 +450,7 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
             self.assertEqual(list(Path(parent).iterdir()), [])
 
     def test_failed_to_start_and_invalid_worker_results_do_not_publish(self):
-        from skyte_tools.video_downloader.desktop.desktop_job import DesktopJob
+        from skyte_tools.video_downloader.desktop.desktop_job import DesktopJob, JobResult
 
         with TemporaryDirectory() as parent:
             destination = Path(parent) / "video.mp4"
@@ -412,6 +477,13 @@ runpy.run_module("skyte_tools.video_downloader", run_name="__main__", alter_sys=
             self._wait_until_idle()
             self.assertFalse(self.window._search_activity.isVisible())
             self.assertEqual(self.window._status.text(), "The destination resolves to a non-public address.")
+
+            self.window._job_finished(JobResult(inspection={"media": [
+                {"name": "Video", "extension": "/../outside.mp4", "filename": "Video/../outside.mp4"},
+            ]}))
+            self.assertEqual(self.window._media.count(), 0)
+            self.assertFalse(self.window._download.isVisible())
+            self.assertIn("invalid result", self.window._status.text())
 
     def test_download_timeout_tracks_inactivity_instead_of_total_runtime(self):
         from skyte_tools.video_downloader.desktop.desktop_job import DesktopJob
@@ -503,11 +575,7 @@ print('{"downloaded": true}', flush=True)
             self.assertFalse(inspection.exists())
             expired = True
             destination = fixture / "result.mp4"
-            with patch(
-                "skyte_tools.video_downloader.desktop.window.QFileDialog.getSaveFileName",
-                return_value=(str(destination), ""),
-            ):
-                self.window._download.click()
+            self._enqueue(destination)
             self._wait_until_idle(seconds=INSPECT_SECONDS)
             self.assertEqual(self._row_status(), "Video saved.")
             self.assertEqual(destination.read_bytes(), body)
@@ -595,11 +663,10 @@ print('{"downloaded": true}', flush=True)
         self.assertGreater(self.window._media.count(), 0, self.window._status.text())
 
     def _enqueue(self, destination):
-        with patch(
-            "skyte_tools.video_downloader.desktop.window.QFileDialog.getSaveFileName",
-            return_value=(str(destination), ""),
-        ):
-            self.window._download.click()
+        self.assertEqual(self.window._extension.text(), destination.suffix)
+        self.window._folder.setText(str(destination.parent))
+        self.window._filename.setText(destination.stem)
+        self.window._download.click()
 
     def test_running_downloads_share_the_total_speed_limit(self):
         body = make_video("mp4") + (160_000).to_bytes(4, "big") + b"free" + b"x" * 159_992
@@ -742,7 +809,7 @@ print('{"downloaded": true}', flush=True)
                 self.assertTrue(Path(launch.call_args.args[0].toLocalFile()).samefile(saved))
             with patch("skyte_tools.video_downloader.desktop.window.QDesktopServices.openUrl", return_value=False):
                 self.window._open_folder.click()
-            self.assertEqual(self.window._status.text(), "Could not open the saved download folder.")
+            self.assertEqual(self.window._queue_status.text(), "Could not open the saved download folder.")
 
             self._configure_worker(folder, {
                 "/": ("text/html", b'<video src="/video.mp4"></video>'),

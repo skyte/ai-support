@@ -4,6 +4,8 @@
 
 ## Discovery and transfers
 
+After **Find videos**, choose a source and edit the suggested file name in the window. The selected source determines the extension. **Add to downloads** queues the file in the displayed folder. Use **Change…** to select a different folder and **Download settings** to adjust speed and parallelism.
+
 The desktop downloader streams direct MP4 and WebM responses and remuxes supported HLS to MP4 with FFmpeg through PyAV. Interrupted direct transfers resume using verified byte ranges when the server provides a strong ETag and length. When range resumption is unavailable, the downloader retries the direct transfer once. An expired selected source can be resolved once more when the resolver can identify the same video and rendition. [PyAV installation](https://pyav.basswood.io/docs/stable/overview/installation.html)
 
 The static HLS path tries self-contained variants in bandwidth order and retries interrupted segments separately. It supports finite, unencrypted playlists with MPEG-TS or single-initialization fragmented MP4 segments.
